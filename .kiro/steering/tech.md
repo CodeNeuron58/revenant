@@ -12,7 +12,7 @@ One TypeScript monorepo using pnpm workspaces. Exact versions are pinned in each
 | UI | React |
 | CRDT | Yjs |
 | Local storage | y-indexeddb |
-| Online sync | y-websocket client, `@y/websocket-server` |
+| Online sync | Kit's own WebSocket client with a hand-written sync codec (no y-websocket client, no y-protocols); stock, unmodified `@y/websocket-server` |
 | QR out | `qrcode` (numbered frames); `bc-ur` fountain codes only if scans drag |
 | QR in | `qr-scanner` |
 | Séance encoding | Base45 frames, browser `CompressionStream` |
