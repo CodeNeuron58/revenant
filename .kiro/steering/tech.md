@@ -36,6 +36,8 @@ Run from the repo root.
 
 A spec task is done only when `pnpm typecheck && pnpm test --run` passes.
 
+After each small spec task finishes and its checks pass, make one git commit for the files that task changed. The message says what the task accomplished, in one sentence. Do not commit a failed task. Do not commit `private/`, `.env`, or anything that looks like a key. Do not push.
+
 Install dependencies only inside this repo. Never use a global install (`npm install -g`, `pnpm add -g`, or a tool installed outside the project). Every tool the build needs is a project devDependency.
 
 ## Testing conventions
