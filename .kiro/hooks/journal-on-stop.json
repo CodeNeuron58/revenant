@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Journal on stop",
+      "trigger": "Stop",
+      "description": "Appends a timestamped line to docs/kiro-journal.md when an agent session stops. Records only the time; ignores the session JSON on stdin so no secrets are written.",
+      "action": {
+        "type": "command",
+        "command": "powershell -NoProfile -NonInteractive -Command \"New-Item -ItemType Directory -Force -Path docs | Out-Null; Add-Content -Path docs/kiro-journal.md -Value ('- Session stopped ' + (Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'))\"",
+        "timeout": 15
+      },
+      "enabled": true
+    }
+  ]
+}
