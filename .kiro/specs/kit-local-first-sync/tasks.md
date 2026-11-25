@@ -42,7 +42,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 5.4, 5.11, 6.3, 6.6_
 
 - [ ] 3. Schema declaration with `defineDoc`
-  - [ ] 3.1 Implement kit errors and `defineDoc`
+  - [x] 3.1 Implement kit errors and `defineDoc`
     - `src/errors.ts`: `SchemaError`, `UnknownFieldError`, `PolicyOperationError`, `CounterRangeError`, `InvalidUpdateError`, `InvalidStateSummaryError`
     - `src/define-doc.ts`: `PolicyName`, `JsonValue`, `MaxValue`, `SetMember`, the `FieldSpec` discriminated union on a single literal `policy`, the `f` builders with phantom value types, `SchemaInput`, `ValidSchema<S>` (maps a widened policy union to `never`), and `defineDoc<const S>`
     - Runtime validation of root fields and every collection's fields before returning: collect every offending field path (`items.qty`) and throw one `SchemaError` naming the schema, every path and all seven policies; throw `SchemaError("Schema '<name>' declares no Fields")` for zero fields
