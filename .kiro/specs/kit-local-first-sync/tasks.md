@@ -73,7 +73,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Add `test/replicas.ts`: a helper that creates N raw `Y.Doc`s, records each doc's updates, and delivers them in a given permutation with duplicates. Later policy property tests and the chaos harness reuse it
     - _Requirements: 3.2, 3.3, 3.4, 3.11, 3.12, 3.13_
 
-  - [ ] 4.2 Implement the `set`, `text` and `log` policies
+  - [x] 4.2 Implement the `set`, `text` and `log` policies
     - `set`: `Y.Map<memberKey, Y.Map<tag, boolean>>`; `add` writes a fresh tag `true`, `remove` sets every observed tag to `false`, removing an absent member is a no-op (add wins)
     - `text`: `Y.Map{ t: Y.Text, rev }` for record slots, root types `rv:text:<name>` and `rv:rev` for root fields; `insert`, `delete`, `replace`; every op that deletes characters also writes `rev = uuid()` so the local clock advances
     - `log`: `Y.Array<{ id, at, by, value }>` with `append(value)` only; `read` skips entries that fail `validate`
