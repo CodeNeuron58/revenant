@@ -30,8 +30,8 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - This guard enforces requirements that no other check covers, so it is not optional
     - _Requirements: 5.11, 8.3, 9.10_
 
-- [ ] 2. Verify the stock sync server contract (first sync-related task; gates tasks 7 and 12)
-  - [ ] 2.1 Write the server contract test against a pinned `@y/websocket-server`
+- [x] 2. Verify the stock sync server contract (first sync-related task; gates tasks 7 and 12)
+  - [x] 2.1 Write the server contract test against a pinned `@y/websocket-server`
     - Add `@y/websocket-server` as an exact-pinned devDependency of `packages/kit`. Pick the newest release that runs on `yjs` 13 (check its manifest; the `main` branch may move to `@y/y`)
     - `packages/kit/test/server-contract.test.ts`: spawn the package's own, unmodified server bin with `node` on a free `PORT` and no `YPERSISTENCE`; connect with Node's built-in global `WebSocket` (Node 22 or later; never add the `ws` package) (`binaryType = 'arraybuffer'`) to `/contract-room`. Use small inline `varUint` / `varUint8Array` helpers in the test; the real codec comes in task 12.1
     - Assert (a) the first message received is sync step 1 (outer type 0, sub-type 0) carrying the server state vector; (b) after sending a Yjs update as sync `update` (sub-type 2), the same socket receives an echo `update` whose payload `Y.decodeUpdate`s to the same structs; (c) re-sending an update the server already holds produces no echo within 1 s; (d) a second socket opened afterwards receives a step 1 whose state vector covers the update

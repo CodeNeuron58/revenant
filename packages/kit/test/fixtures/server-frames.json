@@ -1,0 +1,43 @@
+{
+  "description": "Raw sync frames exchanged with the unmodified stock server, recorded by test/server-contract.test.ts. Client clientID 42, room \"contract-room\". Frame = varUint type (0 sync), varUint sub (0 step1, 1 step2, 2 update), varUint8Array payload.",
+  "server": "@y/websocket-server@0.1.1",
+  "yjs": "13.6.33",
+  "frames": {
+    "stepOneOnConnectEmptyRoom": {
+      "direction": "server-to-client",
+      "type": 0,
+      "sub": 0,
+      "hex": "00000100"
+    },
+    "clientUpdate": {
+      "direction": "client-to-server",
+      "type": 0,
+      "sub": 2,
+      "hex": "00022101012a00280108636f6e7472616374086772656574696e6701770568656c6c6f00"
+    },
+    "echoUpdate": {
+      "direction": "server-to-client",
+      "type": 0,
+      "sub": 2,
+      "hex": "00022101012a00280108636f6e7472616374086772656574696e6701770568656c6c6f00"
+    },
+    "stepOneAfterUpdate": {
+      "direction": "server-to-client",
+      "type": 0,
+      "sub": 0,
+      "hex": "000003012a01"
+    },
+    "clientStepOneEmpty": {
+      "direction": "client-to-server",
+      "type": 0,
+      "sub": 0,
+      "hex": "00000100"
+    },
+    "stepTwoReply": {
+      "direction": "server-to-client",
+      "type": 0,
+      "sub": 1,
+      "hex": "00012101012a00280108636f6e7472616374086772656574696e6701770568656c6c6f00"
+    }
+  }
+}
