@@ -9,7 +9,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
 ## Tasks
 
 - [ ] 1. Scaffold the workspace and the kit package
-  - [ ] 1.1 Create the pnpm workspace root
+  - [x] 1.1 Create the pnpm workspace root
     - Add root `package.json` (`private: true`, exact `packageManager` pnpm version, `engines.node` `>=22` so Node's global `WebSocket` is available), `pnpm-workspace.yaml` (`packages/*`, `apps/*`) and `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `moduleResolution: bundler`, `jsx: react-jsx`)
     - Add root scripts: `test` (Vitest with `test.projects: ['packages/*']` in a root `vitest.config.ts`, `passWithNoTests` so it passes before any package exists; it runs every `*.test.ts`, including `*.props.test.ts` property tests), `test:props` (same, filtered to `*.props.test.ts`), `typecheck` (`pnpm -r --if-present typecheck`)
     - Install TypeScript and Vitest as exact-pinned root devDependencies inside the repo only; never a global install
