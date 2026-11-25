@@ -6,8 +6,20 @@
 //   rv:text:<field>  Y.Text  text root field content
 //   rv:rev           Y.Map   `rev` keys of root text fields (<field> -> uuid)
 //   rv:log:<field>   Y.Array log root field entries
+//   rv:c:<collection> Y.Map<id, Y.Map>  records keyed by a device-made UUID
 // Root types merge by name, so no Replica ever creates a root field's
 // container concurrently with another (design "Container creation").
+// A record's map and every container slot in it are created inside the
+// creator's one `create()` transaction under a fresh UUID; other Replicas only
+// write into containers they have received.
+//
+// Record fields inside the record map (design policy table):
+//   lww      the JSON value directly under the field key (absent = default)
+//   counter, max, set, claim  a Y.Map under the field key
+//   text     Y.Map{ t: Y.Text, rev: string } under the field key
+//   log      a Y.Array under the field key
+// A record field's path is `<collection>/<id>/<field>`. It is what `write`
+// takes, what errors name, and what a record claim's Conflict_Record names.
 //
 // Transactions and notification:
 // - A handle call goes through `write`, which resolves the path and the op
@@ -42,6 +54,7 @@ import {
   lwwPolicy,
   makeWriterKey,
   maxPolicy,
+  recordTextSlot,
   setPolicy,
   textPolicy,
   type Claimant,
@@ -120,13 +133,75 @@ export type ValueFor<F> = F extends { readonly policy: 'lww' }
               ? ClaimValue
               : never;
 
-/** Handles for a fields object (`S['fields']`, or a collection's fields in task 5.2). */
+/**
+ * What a new record may be created with, per policy (the policy's `Initial`):
+ * the value for `lww`, `counter`, `max` and `text`, members to add for `set`,
+ * values to append for `log`. A `claim` Field takes none.
+ */
+export type InitialFor<F> = F extends { readonly policy: 'lww' }
+  ? SpecValue<F>
+  : F extends { readonly policy: 'counter' }
+    ? number
+    : F extends { readonly policy: 'max' }
+      ? SpecValue<F>
+      : F extends { readonly policy: 'set' }
+        ? Iterable<SpecValue<F>>
+        : F extends { readonly policy: 'text' }
+          ? string
+          : F extends { readonly policy: 'log' }
+            ? ReadonlyArray<SpecValue<F>>
+            : never;
+
+/** Handles for a fields object: the root fields, or one collection's record fields. */
 export type FieldHandles<F> = { readonly [K in keyof F & string]: HandleFor<F[K]> };
 
-type RootFieldSpecs<S> = S extends { readonly fields: infer F } ? F : Record<never, never>;
+/** The merged values of a fields object. */
+export type ValuesOf<F> = { readonly [K in keyof F & string]: ValueFor<F[K]> };
 
-/** The validated snapshot of a document's root fields. Record collections are added in task 5.2. */
-export type FieldValues<S> = { readonly [K in keyof RootFieldSpecs<S> & string]: ValueFor<RootFieldSpecs<S>[K]> };
+type RootFieldSpecs<S> = S extends { readonly fields: infer F } ? F : Record<never, never>;
+type CollectionSpecs<S> = S extends { readonly collections: infer C } ? C : Record<never, never>;
+type FieldsOf<X> = X extends { readonly fields: infer F } ? F : Record<never, never>;
+
+/** The names of a schema's Record_Collections. */
+export type CollectionName<S> = keyof CollectionSpecs<S> & string;
+/** The record field declarations of one collection. */
+export type CollectionFields<S, C extends CollectionName<S>> = FieldsOf<CollectionSpecs<S>[C]>;
+
+/** The merged values of one record of collection `C`. */
+export type RecordValues<S, C extends CollectionName<S>> = ValuesOf<CollectionFields<S, C>>;
+
+/** The optional initial values of a new record of collection `C`. `claim` Fields are left out. */
+export type RecordInitial<S, C extends CollectionName<S>> = {
+  readonly [K in keyof CollectionFields<S, C> & string as CollectionFields<S, C>[K] extends { readonly policy: 'claim' }
+    ? never
+    : K]?: InitialFor<CollectionFields<S, C>[K]> | undefined;
+};
+
+/**
+ * The validated snapshot of a document: every root field by name, then every
+ * collection by name as `{ [recordId]: RecordValues }`.
+ */
+export type FieldValues<S> = ValuesOf<RootFieldSpecs<S>> & {
+  readonly [C in CollectionName<S>]: Readonly<Record<string, RecordValues<S, C>>>;
+};
+
+/** One record: its id and typed handles for its fields. */
+export interface RecordHandle<F> {
+  readonly id: string;
+  readonly fields: FieldHandles<F>;
+}
+
+export interface CollectionHandle<S, C extends CollectionName<S>> {
+  /**
+   * Creates a record with a device-made id (the engine's `uuid`, by default
+   * `crypto.randomUUID()`), in one LOCAL transaction and one update.
+   */
+  create(initial?: RecordInitial<S, C>): RecordHandle<CollectionFields<S, C>>;
+  /** The record with this id, or `undefined` when this Replica has none. */
+  get(id: string): RecordHandle<CollectionFields<S, C>> | undefined;
+  /** Every record id this Replica holds, ascending in UTF-16 code-unit order. */
+  ids(): string[];
+}
 
 // ---------------------------------------------------------------------------
 // Policy dispatch. The engine picks the policy by the Field's policy name, so
@@ -136,6 +211,7 @@ type DynOp = (target: FieldTarget<FieldSpec>, ctx: WriteCtx, ...args: unknown[])
 
 interface DynPolicy {
   readonly name: PolicyName;
+  create(parent: Y.Map<unknown>, key: string, spec: FieldSpec, ctx: WriteCtx, initial?: unknown): void;
   read(slot: unknown, spec: FieldSpec, field?: string): ReadResult<unknown>;
   readonly ops: Readonly<Record<string, DynOp>>;
 }
@@ -153,9 +229,19 @@ const POLICIES: Readonly<Record<PolicyName, DynPolicy>> = Object.freeze({
 const ROOT_MAP = 'rv:root';
 const REV_MAP = 'rv:rev';
 
+/** A declared collection: its root map of records and its field declarations in schema order. */
+interface CollectionInfo {
+  readonly name: string;
+  readonly map: Y.Map<unknown>;
+  readonly fields: ReadonlyMap<string, FieldSpec>;
+}
+
 /** A resolved Field: its path, declaration, policy and where it lives in the Y.Doc. */
 interface ResolvedField {
-  /** The path named in errors and Conflict_Records: the bare name for a root field. */
+  /**
+   * The path named in errors and Conflict_Records: the bare name for a root
+   * field, `<collection>/<id>/<field>` for a record field.
+   */
   readonly path: string;
   readonly spec: FieldSpec;
   readonly policy: DynPolicy;
@@ -211,6 +297,8 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   readonly fields: FieldHandles<RootFieldSpecs<S>>;
 
   private readonly root = new Map<string, ResolvedField>();
+  private readonly collections = new Map<string, CollectionInfo>();
+  private readonly collectionHandles = new Map<string, CollectionHandle<S, CollectionName<S>>>();
   private readonly subscribers = new Set<(values: FieldValues<S>) => void>();
   private readonly now: () => number;
   private readonly uuid: () => string;
@@ -236,9 +324,16 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     // type of the right kind.
     const defs = def.fields as unknown as Readonly<Record<string, FieldDefinition>>;
     for (const fd of Object.values(defs)) this.root.set(fd.name, this.rootField(fd.name, fd.spec));
+    const cdefs = def.collections as unknown as Readonly<
+      Record<string, { readonly name: string; readonly fields: Readonly<Record<string, FieldDefinition>> }>
+    >;
+    for (const cd of Object.values(cdefs)) {
+      const fields = new Map<string, FieldSpec>(Object.values(cd.fields).map((fd) => [fd.name, fd.spec]));
+      this.collections.set(cd.name, { name: cd.name, map: ydoc.getMap<unknown>(`rv:c:${cd.name}`), fields });
+    }
 
     this.fields = Object.freeze(
-      Object.fromEntries([...this.root.values()].map((f) => [f.path, this.makeHandle(f)])),
+      Object.fromEntries([...this.root.values()].map((f) => [f.path, this.makeHandle(f.path, f.spec)])),
     ) as FieldHandles<RootFieldSpecs<S>>;
 
     ydoc.on('afterTransaction', (tr: Y.Transaction) => {
@@ -261,10 +356,12 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
 
   /**
    * Untyped write entry for JS and MCP callers; typed handles call it too.
-   * `path` is a root field name (`title`). Record paths
-   * (`<collection>/<id>/<field>`) arrive in task 5.2.
-   * Throws `UnknownFieldError` for an undeclared key and `PolicyOperationError`
-   * for an op the field's policy lacks, both before any transaction.
+   * `path` is a root field name (`title`) or a record field path
+   * (`items/<id>/quantity`).
+   * Throws `UnknownFieldError(path)` for an undeclared root key, an unknown
+   * collection, a record id this Replica does not hold, or an undeclared
+   * record field, and `PolicyOperationError` for an op the field's policy
+   * lacks, all before any transaction.
    * Returns the `ClaimResult` of a `claim` op and `undefined` otherwise.
    */
   write(path: string, op: string, ...args: unknown[]): ClaimResult | undefined {
@@ -284,11 +381,78 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     this.ydoc.transact(fn, LOCAL);
   }
 
-  /** The merged values of every root field, read through its policy. */
+  /**
+   * The Record_Collection `name`. Throws `UnknownFieldError(name)` when the
+   * schema declares no such collection.
+   */
+  collection<C extends CollectionName<S>>(name: C): CollectionHandle<S, C> {
+    const cached = this.collectionHandles.get(name);
+    if (cached !== undefined) return cached as unknown as CollectionHandle<S, C>;
+    const c = typeof name === 'string' ? this.collections.get(name) : undefined;
+    if (c === undefined) throw new UnknownFieldError(String(name));
+    const handle: CollectionHandle<S, C> = Object.freeze({
+      create: (initial?: RecordInitial<S, C>) =>
+        this.createRecord(c, initial) as RecordHandle<CollectionFields<S, C>>,
+      get: (id: string) =>
+        this.recordMap(c, id) === undefined
+          ? undefined
+          : (this.recordHandle(c, id) as RecordHandle<CollectionFields<S, C>>),
+      ids: () => this.recordIds(c),
+    });
+    this.collectionHandles.set(name, handle as unknown as CollectionHandle<S, CollectionName<S>>);
+    return handle;
+  }
+
+  /**
+   * The merged values of every root field, then of every record by
+   * collection: `{ ...rootFields, [collection]: { [id]: recordValues } }`.
+   */
   values(): FieldValues<S> {
-    return Object.freeze(
-      Object.fromEntries([...this.root.values()].map((f) => [f.path, this.readField(f)])),
-    ) as FieldValues<S>;
+    const out: Record<string, unknown> = Object.fromEntries(
+      [...this.root.values()].map((f) => [f.path, this.readField(f)]),
+    );
+    for (const c of this.collections.values()) {
+      const records: Record<string, unknown> = {};
+      for (const id of this.recordIds(c)) {
+        const record = this.recordMap(c, id);
+        if (record === undefined) continue;
+        records[id] = Object.freeze(
+          Object.fromEntries(
+            [...c.fields].map(([name, spec]) => [name, this.readField(this.recordField(c, id, record, name, spec))]),
+          ),
+        );
+      }
+      out[c.name] = Object.freeze(records);
+    }
+    return Object.freeze(out) as FieldValues<S>;
+  }
+
+  /**
+   * Every current Conflict_Record: root claim fields first, in schema order,
+   * then records by collection in schema order, by id ascending, and by
+   * field in schema order. `field` is the bare name for a root claim and
+   * `<collection>/<id>/<field>` for a record claim.
+   */
+  conflicts(): ConflictRecord[] {
+    const out: ConflictRecord[] = [];
+    for (const f of this.root.values()) {
+      if (f.spec.policy !== 'claim') continue;
+      const conflict = (this.readField(f) as ClaimValue).conflict;
+      if (conflict !== null) out.push(conflict);
+    }
+    for (const c of this.collections.values()) {
+      const claims = [...c.fields].filter(([, spec]) => spec.policy === 'claim');
+      if (claims.length === 0) continue;
+      for (const id of this.recordIds(c)) {
+        const record = this.recordMap(c, id);
+        if (record === undefined) continue;
+        for (const [name, spec] of claims) {
+          const conflict = (this.readField(this.recordField(c, id, record, name, spec)) as ClaimValue).conflict;
+          if (conflict !== null) out.push(conflict);
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -337,12 +501,123 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   }
 
   private resolve(path: string): ResolvedField {
-    if (typeof path === 'string' && !path.includes('/')) {
+    if (typeof path !== 'string') throw new UnknownFieldError(String(path));
+    const parts = path.split('/');
+    if (parts.length === 1) {
       const field = this.root.get(path);
       if (field !== undefined) return field;
+    } else if (parts.length === 3) {
+      const [cname = '', id = '', name = ''] = parts;
+      const c = this.collections.get(cname);
+      const spec = c?.fields.get(name);
+      const record = c === undefined || spec === undefined ? undefined : this.recordMap(c, id);
+      if (c !== undefined && spec !== undefined && record !== undefined) {
+        return this.recordField(c, id, record, name, spec);
+      }
     }
-    // TODO(5.2): resolve record paths `<collection>/<id>/<field>`.
-    throw new UnknownFieldError(String(path));
+    throw new UnknownFieldError(path);
+  }
+
+  /** The record map stored under `id`, or `undefined` when there is none. */
+  private recordMap(c: CollectionInfo, id: string): Y.Map<unknown> | undefined {
+    if (typeof id !== 'string' || id === '') return undefined;
+    const record = c.map.get(id);
+    // TODO(5.3): a record slot that is not a Y.Map is malformed remote data;
+    // for now it is treated as absent (skipped in reads, unknown for writes).
+    return record instanceof Y.Map ? (record as Y.Map<unknown>) : undefined;
+  }
+
+  /** Ids of the well-formed records, ascending in UTF-16 code-unit order (the same on every Replica). */
+  private recordIds(c: CollectionInfo): string[] {
+    const ids: string[] = [];
+    for (const [id, record] of c.map.entries()) if (record instanceof Y.Map) ids.push(id);
+    return ids.sort();
+  }
+
+  // Resolved per call: slots are looked up in the record map each time.
+  private recordField(c: CollectionInfo, id: string, record: Y.Map<unknown>, name: string, spec: FieldSpec): ResolvedField {
+    const path = `${c.name}/${id}/${name}`;
+    const policy = POLICIES[spec.policy];
+    switch (spec.policy) {
+      case 'lww':
+        return { path, spec, policy, opSlot: { parent: record, key: name }, readSlot: () => record.get(name) };
+      case 'text': {
+        const container = record.get(name);
+        // A malformed container gives a slot without a Y.Text, which the text
+        // ops reject with a TypeError before any transaction.
+        const opSlot = recordTextSlot(container) ?? { text: null, rev: { parent: record, key: 'rev' } };
+        return { path, spec, policy, opSlot, readSlot: () => container };
+      }
+      case 'counter':
+      case 'max':
+      case 'set':
+      case 'log':
+      case 'claim': {
+        const container = record.get(name);
+        return { path, spec, policy, opSlot: container, readSlot: () => container };
+      }
+    }
+  }
+
+  /**
+   * Creates a record in one LOCAL transaction: the record map under a fresh
+   * id, then every field's slot through its policy's `create`, in schema order.
+   * Every argument is checked first, so a rejected create opens no
+   * transaction and writes nothing.
+   */
+  private createRecord(c: CollectionInfo, initial: unknown): RecordHandle<unknown> {
+    if (initial !== undefined && (typeof initial !== 'object' || initial === null || Array.isArray(initial))) {
+      throw new TypeError(`Collection '${c.name}': initial values must be an object keyed by field name`);
+    }
+    const provided = (initial ?? {}) as Readonly<Record<string, unknown>>;
+    const id = this.uuid();
+    if (typeof id !== 'string' || id === '' || id.includes('/')) {
+      throw new TypeError(`Collection '${c.name}': record id must be a non-empty string without '/'`);
+    }
+    if (c.map.has(id)) throw new Error(`Collection '${c.name}': record id '${id}' already exists`);
+    for (const key of Object.keys(provided)) {
+      if (!c.fields.has(key)) throw new UnknownFieldError(`${c.name}/${id}/${key}`);
+    }
+    const valueOf = (name: string): unknown => (Object.hasOwn(provided, name) ? provided[name] : undefined);
+
+    // Dry run: each policy's `create` validates its initial value before it
+    // writes. Running every `create` first on a throwaway document means a bad
+    // value in a later field cannot leave a half-created record behind (Yjs
+    // has no rollback). The key is the field path, so errors name the record.
+    const scratch = new Y.Doc();
+    try {
+      const dry = scratch.getMap<unknown>('dry');
+      const dryCtx: WriteCtx = {
+        deviceId: this.deviceId,
+        clientId: scratch.clientID,
+        writerKey: 'dry',
+        now: () => 0,
+        uuid: () => 'dry',
+        origin: null,
+      };
+      scratch.transact(() => {
+        for (const [name, spec] of c.fields) {
+          POLICIES[spec.policy].create(dry, `${c.name}/${id}/${name}`, spec, dryCtx, valueOf(name));
+        }
+      });
+    } finally {
+      scratch.destroy();
+    }
+
+    const ctx = this.ctx();
+    this.ydoc.transact(() => {
+      const record = new Y.Map<unknown>();
+      c.map.set(id, record);
+      for (const [name, spec] of c.fields) POLICIES[spec.policy].create(record, name, spec, ctx, valueOf(name));
+    }, LOCAL);
+    return this.recordHandle(c, id);
+  }
+
+  private recordHandle(c: CollectionInfo, id: string): RecordHandle<unknown> {
+    const fields = Object.freeze(
+      Object.fromEntries([...c.fields].map(([name, spec]) => [name, this.makeHandle(`${c.name}/${id}/${name}`, spec)])),
+    );
+    return Object.freeze({ id, fields }) as RecordHandle<unknown>;
   }
 
   private readField(field: ResolvedField): unknown {
@@ -366,14 +641,16 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     };
   }
 
-  private makeHandle(field: ResolvedField): object {
+  // Handles go through `write` and `resolve` on every call, so a record
+  // handle always acts on the record's current slots.
+  private makeHandle(path: string, spec: FieldSpec): object {
     const handle: Record<string, unknown> = {};
-    for (const op of Object.keys(field.policy.ops)) {
-      handle[op] = (...args: unknown[]) => this.write(field.path, op, ...args);
+    for (const op of Object.keys(POLICIES[spec.policy].ops)) {
+      handle[op] = (...args: unknown[]) => this.write(path, op, ...args);
     }
-    if (field.spec.policy === 'claim') {
-      handle['winner'] = () => (this.readField(field) as ClaimValue).winner;
-      handle['conflict'] = () => (this.readField(field) as ClaimValue).conflict;
+    if (spec.policy === 'claim') {
+      handle['winner'] = () => (this.readField(this.resolve(path)) as ClaimValue).winner;
+      handle['conflict'] = () => (this.readField(this.resolve(path)) as ClaimValue).conflict;
     }
     return Object.freeze(handle);
   }

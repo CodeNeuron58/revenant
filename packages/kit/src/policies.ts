@@ -52,7 +52,7 @@ export interface MapEntry {
 
 /**
  * What an operation acts on. `field` is the path named in errors (`qty`,
- * `items.qty`). `slot` is a `MapEntry` for `lww` and the Field's container
+ * `items/<id>/qty`). `slot` is a `MapEntry` for `lww` and the Field's container
  * (a root type or the container stored in the record) for every other policy.
  */
 export interface FieldTarget<Spec, Slot = unknown> {

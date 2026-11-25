@@ -1,19 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
 import { allPolicies } from '../test/fixtures/all-policies.doc';
+import { defineDoc, f } from './define-doc';
 import { DocEngine } from './doc-engine';
 import { CounterRangeError, PolicyOperationError, UnknownFieldError } from './errors';
 import { LOCAL } from './origins';
 
 const engines: { destroy(): void }[] = [];
 
-function setup() {
+function setup(deviceId = 'device-a', clientId = 1, idPrefix = 'uuid') {
   let clock = 1000;
   let ids = 0;
   const engine = new DocEngine(allPolicies, {
-    deviceId: 'device-a',
-    clientId: 1,
+    deviceId,
+    clientId,
     now: () => ++clock,
-    uuid: () => `uuid-${++ids}`,
+    uuid: () => `${idPrefix}-${++ids}`,
   });
   engines.push(engine);
   const updates: { update: Uint8Array; origin: unknown }[] = [];
@@ -38,6 +40,7 @@ describe('DocEngine root fields', () => {
       notes: '',
       events: [],
       lead: { winner: null, conflict: null },
+      items: {},
     });
   });
 
@@ -86,7 +89,7 @@ describe('DocEngine root fields', () => {
     expect(doc.getText('rv:text:notes').toString()).toBe('b');
     expect(typeof doc.getMap('rv:rev').get('notes')).toBe('string');
     expect(doc.getArray('rv:log:events').length).toBe(1);
-    const expected = ['rv:root', 'rv:rev', 'rv:text:notes', 'rv:log:events'].concat(
+    const expected = ['rv:root', 'rv:rev', 'rv:text:notes', 'rv:log:events', 'rv:c:items'].concat(
       ['headcount', 'alertLevel', 'zones', 'lead'].map((n) => `rv:f:${n}`),
     );
     expect([...doc.share.keys()].sort()).toEqual(expected.sort());
@@ -202,6 +205,241 @@ describe('DocEngine root fields', () => {
       const s: string = e.values().notes;
       void n;
       void s;
+    };
+    expect(typeof typeOnly).toBe('function');
+  });
+});
+
+// Delivers every update each replica holds to the other (full state both ways).
+function exchange(a: { ydoc: Y.Doc }, b: { ydoc: Y.Doc }): void {
+  Y.applyUpdate(b.ydoc, Y.encodeStateAsUpdate(a.ydoc));
+  Y.applyUpdate(a.ydoc, Y.encodeStateAsUpdate(b.ydoc));
+}
+
+const ITEM_DEFAULTS = {
+  label: '',
+  quantity: 0,
+  urgency: 0,
+  done: false,
+  tags: new Set(),
+  notes: '',
+  deliveries: [],
+  courier: { winner: null, conflict: null },
+};
+
+describe('DocEngine record collections', () => {
+  it('create() without initial: id from the injected uuid, every container slot, one update', () => {
+    const { engine, updates, snapshots } = setup();
+    const items = engine.collection('items');
+
+    const rec = items.create();
+
+    expect(rec.id).toBe('uuid-1');
+    expect(items.ids()).toEqual(['uuid-1']);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.origin).toBe(LOCAL);
+    expect(snapshots).toHaveLength(1);
+    expect(engine.values().items).toEqual({ 'uuid-1': ITEM_DEFAULTS });
+
+    const record = engine.ydoc.getMap('rv:c:items').get('uuid-1') as Y.Map<unknown>;
+    expect(record).toBeInstanceOf(Y.Map);
+    // lww without initial stores nothing (read falls back to the default).
+    expect([...record.keys()].sort()).toEqual(
+      ['quantity', 'urgency', 'done', 'tags', 'notes', 'deliveries', 'courier'].sort(),
+    );
+    for (const k of ['quantity', 'urgency', 'done', 'tags', 'courier']) expect(record.get(k)).toBeInstanceOf(Y.Map);
+    expect((record.get('notes') as Y.Map<unknown>).get('t')).toBeInstanceOf(Y.Text);
+    expect(record.get('deliveries')).toBeInstanceOf(Y.Array);
+  });
+
+  it('create(initial) writes each value through its policy in the same single update', () => {
+    const { engine, updates, snapshots } = setup();
+    const rec = engine.collection('items').create({
+      label: 'Water',
+      quantity: 12,
+      urgency: 2,
+      done: true,
+      tags: ['b', 'a', 'b'],
+      notes: 'hi',
+      deliveries: [{ qty: 1, note: 'first' }],
+    });
+
+    expect(updates).toHaveLength(1);
+    expect(snapshots).toHaveLength(1);
+    const v = engine.values().items[rec.id];
+    expect(v).toMatchObject({ label: 'Water', quantity: 12, urgency: 2, done: true, notes: 'hi' });
+    expect([...(v?.tags ?? [])]).toEqual(['a', 'b']);
+    expect(v?.deliveries).toHaveLength(1);
+    expect(v?.deliveries[0]).toMatchObject({ by: 'device-a', value: { qty: 1, note: 'first' } });
+    expect(v?.courier).toEqual({ winner: null, conflict: null });
+
+    const record = engine.ydoc.getMap('rv:c:items').get(rec.id) as Y.Map<unknown>;
+    expect(record.get('label')).toBe('Water');
+    expect((record.get('quantity') as Y.Map<number>).toJSON()).toEqual({ 'device-a:1': 12 });
+    expect((record.get('urgency') as Y.Map<number>).toJSON()).toEqual({ 'device-a:1': 2 });
+  });
+
+  it('the creator counter entry is initial − default', () => {
+    const def = defineDoc({ name: 'rows', collections: { rows: { fields: { n: f.counter(5) } } } });
+    const engine = new DocEngine(def, { deviceId: 'd', clientId: 7, uuid: () => 'row-1' });
+    engines.push(engine);
+
+    engine.collection('rows').create({ n: 8 });
+
+    const record = engine.ydoc.getMap('rv:c:rows').get('row-1') as Y.Map<unknown>;
+    expect((record.get('n') as Y.Map<number>).toJSON()).toEqual({ 'd:7': 3 });
+    expect(engine.values().rows['row-1']).toEqual({ n: 8 });
+  });
+
+  it('a rejected create opens no transaction and leaves no record', () => {
+    const { engine, updates, snapshots } = setup();
+    const items = engine.collection('items');
+    let transactions = 0;
+    engine.ydoc.on('beforeTransaction', () => transactions++);
+    const loose = items as unknown as { create(initial: unknown): unknown };
+
+    expect(() => loose.create({ quantity: 1.5 })).toThrow(CounterRangeError);
+    try {
+      loose.create({ quantity: 1.5 });
+    } catch (e) {
+      expect((e as CounterRangeError).field).toMatch(/^items\/uuid-\d+\/quantity$/);
+    }
+    expect(() => loose.create({ nope: 1 })).toThrow(UnknownFieldError);
+    // The last field in schema order is bad; the earlier ones must not be written.
+    expect(() => loose.create({ label: 'ok', deliveries: [{ qty: 'x' }] })).toThrow(TypeError);
+    expect(() => loose.create({ courier: 'me' })).toThrow(TypeError);
+    expect(() => loose.create(5)).toThrow(TypeError);
+
+    expect(transactions).toBe(0);
+    expect(updates).toHaveLength(0);
+    expect(snapshots).toHaveLength(0);
+    expect(items.ids()).toEqual([]);
+    expect(engine.values().items).toEqual({});
+  });
+
+  it('record handles, write paths and their errors', () => {
+    const { engine, updates } = setup();
+    const items = engine.collection('items');
+    const rec = items.create();
+    const path = (field: string) => `items/${rec.id}/${field}`;
+
+    rec.fields.quantity.increment(3);
+    engine.write(path('quantity'), 'increment', 2);
+    rec.fields.label.set('Rice');
+    rec.fields.urgency.raise(3);
+    rec.fields.done.raise(true);
+    rec.fields.tags.add('dry');
+    rec.fields.notes.replace('two sacks');
+    rec.fields.deliveries.append({ qty: 2, note: 'north gate' });
+    const claimed = rec.fields.courier.claim();
+    expect(claimed.ok).toBe(true);
+    expect(rec.fields.courier.conflict()).toBeNull();
+    expect(items.get(rec.id)?.fields.courier.winner()).toEqual(claimed.ok ? claimed.claimant : null);
+    expect(engine.values().items[rec.id]).toMatchObject({
+      label: 'Rice',
+      quantity: 5,
+      urgency: 3,
+      done: true,
+      notes: 'two sacks',
+    });
+
+    updates.length = 0;
+    let transactions = 0;
+    engine.ydoc.on('beforeTransaction', () => transactions++);
+    expect(() => engine.write(`nope/${rec.id}/quantity`, 'increment', 1)).toThrow(UnknownFieldError);
+    expect(() => engine.write('items/missing/quantity', 'increment', 1)).toThrow(/'items\/missing\/quantity'/);
+    expect(() => engine.write(path('nope'), 'increment', 1)).toThrow(UnknownFieldError);
+    expect(() => engine.write(`items/${rec.id}`, 'increment', 1)).toThrow(UnknownFieldError);
+    expect(() => engine.write(`items/${rec.id}/quantity/x`, 'increment', 1)).toThrow(UnknownFieldError);
+    expect(() => engine.write(path('quantity'), 'set', 1)).toThrow(PolicyOperationError);
+    try {
+      engine.write(path('quantity'), 'set', 1);
+    } catch (e) {
+      expect(e).toMatchObject({ field: path('quantity'), policy: 'counter', op: 'set' });
+    }
+    expect(() => rec.fields.quantity.increment(0.5)).toThrow(CounterRangeError);
+    try {
+      rec.fields.quantity.increment(0.5);
+    } catch (e) {
+      expect(e).toBeInstanceOf(CounterRangeError);
+      expect((e as CounterRangeError).field).toBe(path('quantity'));
+    }
+    expect(() => (engine as unknown as { collection(n: string): unknown }).collection('nope')).toThrow(
+      UnknownFieldError,
+    );
+    expect(items.get('missing')).toBeUndefined();
+    expect(transactions).toBe(0);
+    expect(updates).toHaveLength(0);
+  });
+
+  it('two replicas create records concurrently, edit each other’s records and converge', () => {
+    const a = setup('device-a', 1, 'a').engine;
+    const b = setup('device-b', 2, 'b').engine;
+    const ra = a.collection('items').create({ label: 'Water', quantity: 10 });
+    const rb = b.collection('items').create({ label: 'Rice', tags: ['dry'] });
+    exchange(a, b);
+
+    // Concurrent edits on both records from both replicas.
+    a.collection('items').get(rb.id)?.fields.quantity.increment(4);
+    b.collection('items').get(rb.id)?.fields.quantity.increment(-1);
+    a.collection('items').get(ra.id)?.fields.tags.add('cold');
+    b.collection('items').get(ra.id)?.fields.quantity.increment(5);
+    b.collection('items').get(ra.id)?.fields.urgency.raise(2);
+    a.collection('items').get(ra.id)?.fields.urgency.raise(1);
+    b.collection('items').get(ra.id)?.fields.deliveries.append({ qty: 3, note: 'b' });
+    exchange(a, b);
+
+    expect(a.collection('items').ids()).toEqual(['a-1', 'b-1']);
+    expect(b.collection('items').ids()).toEqual(['a-1', 'b-1']);
+    expect(a.values()).toEqual(b.values());
+    const items = a.values().items;
+    expect(items[ra.id]).toMatchObject({ label: 'Water', quantity: 15, urgency: 2 });
+    expect([...(items[ra.id]?.tags ?? [])]).toEqual(['cold']);
+    expect(items[ra.id]?.deliveries).toHaveLength(1);
+    expect(items[rb.id]).toMatchObject({ label: 'Rice', quantity: 3 });
+    expect([...(items[rb.id]?.tags ?? [])]).toEqual(['dry']);
+  });
+
+  it('conflicts() lists root and record Conflict_Records with their field paths', () => {
+    const a = setup('device-a', 1, 'a').engine;
+    const b = setup('device-b', 2, 'b').engine;
+    const rec = a.collection('items').create();
+    a.collection('items').create(); // a record without a conflict
+    exchange(a, b);
+    expect(a.conflicts()).toEqual([]);
+
+    a.fields.lead.claim();
+    b.fields.lead.claim();
+    a.collection('items').get(rec.id)?.fields.courier.claim();
+    b.collection('items').get(rec.id)?.fields.courier.claim();
+    exchange(a, b);
+
+    const conflicts = a.conflicts();
+    expect(b.conflicts()).toEqual(conflicts);
+    expect(conflicts.map((c) => c.field)).toEqual(['lead', `items/${rec.id}/courier`]);
+    for (const c of conflicts) {
+      expect(c.claimants.map((x) => x.deviceId).sort()).toEqual(['device-a', 'device-b']);
+      expect(c.winner).toEqual(c.claimants[0]);
+    }
+    expect(a.values().items[rec.id]?.courier.conflict).toEqual(conflicts[1]);
+    expect(b.collection('items').get(rec.id)?.fields.courier.conflict()).toEqual(conflicts[1]);
+  });
+
+  it('types: record handles and initial values are typed per collection', () => {
+    // Checked by `pnpm typecheck`; never executed.
+    const typeOnly = (e: ReturnType<typeof setup>['engine']): void => {
+      const items = e.collection('items');
+      const rec = items.create({ label: 'x', quantity: 1, tags: ['a'], deliveries: [{ qty: 1, note: '' }] });
+      // @ts-expect-error counter record fields change only by increments
+      rec.fields.quantity.set(5);
+      // @ts-expect-error lww label takes a string
+      items.create({ label: 5 });
+      // @ts-expect-error claim fields take no initial value
+      items.create({ courier: null });
+      // @ts-expect-error no such collection
+      e.collection('nope');
+      const q: number | undefined = e.values().items['id']?.quantity;
+      void q;
     };
     expect(typeof typeOnly).toBe('function');
   });

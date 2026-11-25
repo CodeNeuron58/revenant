@@ -133,7 +133,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Add `test/fixtures/all-policies.doc.ts` (root fields and one collection covering all seven policies), defined with `defineDoc`, for reuse in later tests
     - _Requirements: 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 4.6, 4.7_
 
-  - [ ] 5.2 Add record collections and `conflicts()`
+  - [x] 5.2 Add record collections and `conflicts()`
     - `collection(name)` with `create(initial?)` (id from `crypto.randomUUID()`, every container slot created inside the creating transaction), `get(id)`, `ids()`; record handles typed per collection
     - `initial` values go through each policy's `create` in the same transaction (`counter` entry is `initial − default`)
     - `doc.conflicts()` lists every Conflict_Record across root fields and records
