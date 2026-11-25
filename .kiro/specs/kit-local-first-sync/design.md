@@ -330,7 +330,7 @@ type ClaimResult =
 
 ### Validation of reads (Req 2.5, 2.6)
 
-`values()` and subscriber snapshots are built only from schema fields. Root keys not in the schema and record keys not in the collection schema are skipped. Each field slot goes through `policy.read()`. If it returns `{ ok: false }` (wrong Yjs type, non-finite number, malformed claim or log entry), the engine returns the last valid value cached for that path, or the default, and emits a `KitErrorEvent { kind: 'invalid-remote-data', path }` once per path and change. Invalid log entries are skipped individually. Invalid claim entries are ignored when computing the winner. Nothing throws to the App.
+`values()` and subscriber snapshots are built only from schema fields. Root keys not in the schema and record keys not in the collection schema are skipped. Each field slot goes through `policy.read()`. If it returns `{ ok: false }` (wrong Yjs type, non-finite number, malformed claim or log entry), the engine returns the last valid value cached for that path, or the default, and emits a `KitErrorEvent { kind: 'invalid-remote-data', path }` when the path becomes invalid, and again only after a valid read of that path. Invalid log entries are skipped individually. Invalid claim entries are ignored when computing the winner. Nothing throws to the App.
 
 ### UpdateChannel (`src/update-channel.ts`)
 

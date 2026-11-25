@@ -141,7 +141,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
 
   - [x] 5.3 Add read validation and Relayed_Data handling
     - `values()` and subscriber snapshots read only declared fields and collection fields; undeclared root and record keys are skipped and left in the Replica
-    - When `policy.read` returns `{ ok: false }`, show the last valid value cached for that path (or the default) and emit `KitErrorEvent { kind: 'invalid-remote-data', path }` once per path and change through `onError`; never throw to the App
+    - When `policy.read` returns `{ ok: false }`, show the last valid value cached for that path (or the default) and emit `KitErrorEvent { kind: 'invalid-remote-data', path }` through `onError` when the path becomes invalid, and again only after a valid read of that path; never throw to the App
     - Clamp a merged counter outside the safe range and emit `counter-overflow`
     - _Requirements: 2.5, 2.6, 2.7_
 
