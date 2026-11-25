@@ -95,7 +95,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 3.3, 3.4**
     - Same file; include boolean `max` fields
 
-  - [ ]* 4.6 Write property test for lww
+  - [x]* 4.6 Write property test for lww
     - **Property 13: lww is deterministic for concurrent writes and respects observed order**
     - **Validates: Requirements 3.11**
 

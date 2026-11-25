@@ -2,15 +2,16 @@
 // passes a fixed seed so a failure replays with the same inputs.
 //
 // Fields use the root layout from the design (`rv:f:<field>` for counter,
-// max, set and claim), on raw Y.Docs from `test/replicas.ts`. Each property
+// max, set and claim; the root map `rv:root` for lww), on raw Y.Docs from
+// `test/replicas.ts`. Each property
 // gets its own `describe` block below the shared helpers.
 
 import fc from 'fast-check';
 import type * as Y from 'yjs';
 import { describe, expect, it } from 'vitest';
 import { createReplicas } from '../test/replicas';
-import { f, type CounterSpec, type MaxSpec, type MaxValue } from './define-doc';
-import { compareMax, counterPolicy, maxPolicy, type FieldTarget } from './policies';
+import { f, type CounterSpec, type JsonValue, type LwwSpec, type MaxSpec, type MaxValue } from './define-doc';
+import { compareMax, counterPolicy, lwwPolicy, maxPolicy, type FieldTarget, type MapEntry } from './policies';
 
 // ---------------------------------------------------------------------------
 // Shared schedule model
@@ -362,4 +363,277 @@ describe('Property 8: Max never goes down', () => {
     // **Validates: Requirements 3.3, 3.4**
     fc.assert(fc.property(maxScenarioArb(fc.boolean()), checkMaxScenario), { seed: 0x2026_1049, numRuns: 200 });
   }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 13
+//
+// The lww Field `title` sits under its key in the root map `rv:root`. Every
+// scenario draws its default and its written values from one pool of
+// pairwise-distinct JSON values, so a replica's value names exactly one write
+// (or the default). `jsonEqual` compares JSON structurally and treats 0 and
+// -0 as equal, as a Yjs round trip may decode -0 as 0.
+//
+// Which of two concurrent writes wins is left to Yjs map-key resolution. The
+// design only promises one deterministic winner, so the tests check that the
+// winner is one of the concurrent writes and does not depend on delivery or
+// emission order, never which one it is.
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => jsonEqual(v, b[i]));
+  }
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  const keys = Object.keys(x);
+  return (
+    keys.length === Object.keys(y).length &&
+    keys.every((k) => Object.prototype.hasOwnProperty.call(y, k) && jsonEqual(x[k], y[k]))
+  );
+}
+
+const lwwValueArb: fc.Arbitrary<JsonValue> = fc.jsonValue({ maxDepth: 2 }) as fc.Arbitrary<JsonValue>;
+
+/** `n` pairwise-distinct JSON values: `[0]` is the default, the rest are written in turn. */
+const lwwPoolArb = (n: number): fc.Arbitrary<readonly JsonValue[]> =>
+  fc.uniqueArray(lwwValueArb, { minLength: n, maxLength: n, comparator: jsonEqual });
+
+const LWW_KEY = 'title';
+const lwwEntry = (doc: Y.Doc): MapEntry => ({ parent: doc.getMap('rv:root'), key: LWW_KEY });
+
+function lwwRead(doc: Y.Doc, spec: LwwSpec, who: string): JsonValue {
+  const res = lwwPolicy.read(lwwEntry(doc).parent.get(LWW_KEY), spec);
+  if (!res.ok) throw new Error(`${who}: lww field read as malformed`);
+  return res.value;
+}
+
+/** Index of `v` in `pool`, or -1. Pool values are distinct, so a match is unique. */
+const poolIndex = (pool: readonly JsonValue[], v: JsonValue): number => pool.findIndex((p) => jsonEqual(p, v));
+
+// Sub-property A: concurrent writes.
+
+interface ConcurrentScenario {
+  readonly replicas: number;
+  readonly clientIds: readonly number[];
+  /** Distinct writer replicas; writer `k` writes `pool[k + 1]`. */
+  readonly writers: readonly number[];
+  readonly pool: readonly JsonValue[];
+  /** Two independent healing runs, one FinalPlan per replica each. */
+  readonly runs: readonly [readonly FinalPlan[], readonly FinalPlan[]];
+}
+
+const concurrentScenarioArb: fc.Arbitrary<ConcurrentScenario> = fc.integer({ min: 2, max: 5 }).chain((replicas) => {
+  const plans = fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas });
+  return fc.record({
+    replicas: fc.constant(replicas),
+    clientIds: fc.uniqueArray(fc.integer({ min: 0, max: 0xffff_ffff }), { minLength: replicas, maxLength: replicas }),
+    writers: fc.shuffledSubarray(range(replicas), { minLength: 2 }),
+    pool: lwwPoolArb(replicas + 1),
+    runs: fc.tuple(plans, plans),
+  });
+});
+
+/**
+ * Fresh replicas with `clientIds`; each writer sets its value before receiving
+ * anything (emission order `emit`, a permutation of writer indexes); then each
+ * replica receives the whole log in its own order with duplicates. Returns the
+ * pool index of the converged value.
+ */
+function runConcurrent(s: ConcurrentScenario, emit: readonly number[], plans: readonly FinalPlan[]): number {
+  const spec = f.lww(s.pool[0] as JsonValue) as LwwSpec;
+  const r = createReplicas(s.replicas, { clientIds: s.clientIds });
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    for (const k of emit) {
+      const at = s.writers[k] as number;
+      const value = s.pool[k + 1] as JsonValue;
+      const before = r.log.length;
+      lwwPolicy.ops.set({ field: LWW_KEY, spec, slot: lwwEntry(docAt(at)) }, r.ctx(at), value);
+      expect(r.log.length - before, 'one set records exactly one update').toBe(1);
+      expect(jsonEqual(lwwRead(docAt(at), spec, `writer ${at}`), value), `writer ${at} reads its own write`).toBe(true);
+    }
+
+    for (const i of range(s.replicas)) r.deliver(i, finalOrder(r.log.length, plans[i] as FinalPlan));
+
+    const finals = range(s.replicas).map((i) => lwwRead(docAt(i), spec, `replica ${i}`));
+    const won = poolIndex(s.pool, finals[0] as JsonValue);
+    for (const [i, v] of finals.entries()) {
+      expect(jsonEqual(v, finals[0]), `replica ${i} differs from replica 0`).toBe(true);
+    }
+    // The winner is one of the concurrently written values, never the default or a mix.
+    expect(won, 'converged value is one of the concurrent writes').toBeGreaterThanOrEqual(1);
+    expect(won).toBeLessThanOrEqual(s.writers.length);
+    return won;
+  } finally {
+    r.destroy();
+  }
+}
+
+// Sub-property B: observed order.
+//
+// Causal model. `received[i]` is every log seq replica i produced or was sent.
+// `integrated[i]` is the closure: a write counts as observed by replica i
+// once it is received there and every write its writer had observed is
+// observed there too. When replica i sets, the new write's `deps` is
+// `integrated[i]`, which already holds i's own earlier writes.
+//
+// Yjs integrates a map write once its own client's earlier structs and the
+// item it overwrote are present. Both are among the writer's observed writes,
+// so the model's `integrated` is a subset of what a replica really holds. Its
+// happens-before relation is a subset of the real one, and its maximal writes
+// (writes no other write observed) are a superset of the real maximal writes.
+// So "the final value is a model-maximal write" is a sound check, and when
+// the model has a single maximal write, every other write is in its deps (deps
+// are closed under deps) and it must be the final value.
+
+interface SetStep {
+  readonly kind: 'set';
+  readonly at: number;
+}
+
+interface ObservedScenario {
+  readonly replicas: number;
+  readonly steps: ReadonlyArray<SetStep | DeliverStep>;
+  /** When set, replica `at` receives the whole log, then makes one last write that observed every write. */
+  readonly closing: { readonly at: number } | null;
+  readonly final: readonly FinalPlan[];
+  /** `[0]` is the default; the k-th write (closing included) writes `pool[k + 1]`. */
+  readonly pool: readonly JsonValue[];
+}
+
+const observedScenarioArb: fc.Arbitrary<ObservedScenario> = fc.integer({ min: 2, max: 5 }).chain((replicas) =>
+  fc.record({
+    replicas: fc.constant(replicas),
+    steps: fc.array(
+      fc.oneof(
+        {
+          weight: 3,
+          arbitrary: fc.record({ kind: fc.constant('set' as const), at: fc.integer({ min: 0, max: replicas - 1 }) }),
+        },
+        { weight: 2, arbitrary: deliverStepArb(replicas) },
+      ),
+      { maxLength: MAX_STEPS },
+    ),
+    closing: fc.option(fc.record({ at: fc.integer({ min: 0, max: replicas - 1 }) }), { freq: 3, nil: null }),
+    final: fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas }),
+    pool: lwwPoolArb(MAX_STEPS + 2),
+  }),
+);
+
+function checkObservedScenario({ replicas, steps, closing, final, pool }: ObservedScenario): void {
+  const spec = f.lww(pool[0] as JsonValue) as LwwSpec;
+  const r = createReplicas(replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    // writes[k]: the k-th set. Each set records one update, so its log seq is k.
+    const writes: Array<{ readonly by: number; readonly deps: ReadonlySet<number> }> = [];
+    const received: Array<Set<number>> = range(replicas).map(() => new Set());
+    const integrated: Array<Set<number>> = range(replicas).map(() => new Set());
+
+    const integrate = (i: number): void => {
+      const got = received[i] as Set<number>;
+      const have = integrated[i] as Set<number>;
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (const [k, w] of writes.entries()) {
+          if (have.has(k) || !got.has(k)) continue;
+          if ([...w.deps].every((d) => have.has(d))) {
+            have.add(k);
+            changed = true;
+          }
+        }
+      }
+    };
+
+    const deliver = (to: number, seqs: readonly number[]): void => {
+      r.deliver(to, seqs);
+      for (const s of seqs) (received[to] as Set<number>).add(s);
+      integrate(to);
+    };
+
+    const set = (at: number): void => {
+      const k = writes.length;
+      const value = pool[k + 1] as JsonValue;
+      expect(r.log.length, 'log seq matches write index').toBe(k);
+      lwwPolicy.ops.set({ field: LWW_KEY, spec, slot: lwwEntry(docAt(at)) }, r.ctx(at), value);
+      expect(r.log.length - k, 'one set records exactly one update').toBe(1);
+      writes.push({ by: at, deps: new Set(integrated[at]) });
+      (received[at] as Set<number>).add(k);
+      integrate(at);
+      expect(jsonEqual(lwwRead(docAt(at), spec, `writer ${at}`), value), `replica ${at} reads its own write`).toBe(true);
+    };
+
+    // Every replica shows the default until it holds a write, and then only a write it has received.
+    const checkAll = (when: string): void => {
+      for (const i of range(replicas)) {
+        const idx = poolIndex(pool, lwwRead(docAt(i), spec, `replica ${i}`));
+        expect(idx, `${when}, replica ${i} shows a value nobody wrote`).toBeGreaterThanOrEqual(0);
+        if (idx === 0) {
+          expect((integrated[i] as Set<number>).size, `${when}, replica ${i} lost an observed write`).toBe(0);
+        } else {
+          expect((received[i] as Set<number>).has(idx - 1), `${when}, replica ${i} shows an unreceived write`).toBe(true);
+        }
+      }
+    };
+
+    for (const [k, step] of steps.entries()) {
+      if (step.kind === 'set') set(step.at);
+      else for (const to of step.to) deliver(to, picked(step, r.log.length));
+      checkAll(`step ${k}`);
+    }
+    if (closing !== null) {
+      deliver(closing.at, range(r.log.length));
+      set(closing.at);
+      expect(writes.at(-1)?.deps.size, 'the closing write observed every earlier write').toBe(writes.length - 1);
+    }
+
+    // Heal: every replica receives the whole log in its own order, with duplicates.
+    for (const i of range(replicas)) deliver(i, finalOrder(r.log.length, final[i] as FinalPlan));
+
+    const finals = range(replicas).map((i) => lwwRead(docAt(i), spec, `replica ${i}`));
+    for (const [i, v] of finals.entries()) {
+      expect(jsonEqual(v, finals[0]), `final, replica ${i} differs from replica 0`).toBe(true);
+    }
+    const won = poolIndex(pool, finals[0] as JsonValue) - 1; // write index, or -1 for the default
+
+    if (writes.length === 0) {
+      expect(won, 'no writes: every replica shows the default').toBe(-1);
+      return;
+    }
+    expect(won, 'final value is one of the writes').toBeGreaterThanOrEqual(0);
+    // A write that another write observed is overridden by it, so it never ends as the value.
+    const observedBy = writes.findIndex((w) => w.deps.has(won));
+    expect(observedBy, `final write ${won} was observed and overridden by write ${observedBy}`).toBe(-1);
+    // With one maximal write, it causally follows every other write and must win.
+    const maximal = range(writes.length).filter((k) => !writes.some((w) => w.deps.has(k)));
+    if (maximal.length === 1) expect(won, 'the only maximal write is the final value').toBe(maximal[0]);
+    if (closing !== null) expect(won, 'the closing write is the final value').toBe(writes.length - 1);
+  } finally {
+    r.destroy();
+  }
+}
+
+// Feature: kit-local-first-sync, Property 13: lww is deterministic for concurrent writes and respects observed order
+describe('Property 13: lww is deterministic for concurrent writes and respects observed order', () => {
+  it('concurrent sets converge to one of the written values, whatever the delivery and emission order', () => {
+    // **Validates: Requirements 3.11**
+    fc.assert(
+      fc.property(concurrentScenarioArb, (s) => {
+        const emit = range(s.writers.length);
+        const first = runConcurrent(s, emit, s.runs[0]);
+        // Same client ids, fresh replicas, writes emitted in reverse order, a different healing order.
+        const second = runConcurrent(s, [...emit].reverse(), s.runs[1]);
+        expect(second, 'the winner depends on delivery or emission order').toBe(first);
+      }),
+      { seed: 0x2026_104a, numRuns: 200 },
+    );
+  }, 60_000);
+
+  it('a set made after observing another write overrides it on every replica', () => {
+    // **Validates: Requirements 3.11**
+    fc.assert(fc.property(observedScenarioArb, checkObservedScenario), { seed: 0x2026_104b, numRuns: 200 });
+  }, 120_000);
 });
