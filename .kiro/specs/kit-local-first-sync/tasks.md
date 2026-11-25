@@ -90,7 +90,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 3.2**
     - `src/policies.props.test.ts`, fixed seed, `numRuns >= 100`, uses `test/replicas.ts`
 
-  - [ ]* 4.5 Write property test for max
+  - [x]* 4.5 Write property test for max
     - **Property 8: Max never goes down**
     - **Validates: Requirements 3.3, 3.4**
     - Same file; include boolean `max` fields

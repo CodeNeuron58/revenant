@@ -9,8 +9,8 @@ import fc from 'fast-check';
 import type * as Y from 'yjs';
 import { describe, expect, it } from 'vitest';
 import { createReplicas } from '../test/replicas';
-import { f, type CounterSpec } from './define-doc';
-import { counterPolicy, type FieldTarget } from './policies';
+import { f, type CounterSpec, type MaxSpec, type MaxValue } from './define-doc';
+import { compareMax, counterPolicy, maxPolicy, type FieldTarget } from './policies';
 
 // ---------------------------------------------------------------------------
 // Shared schedule model
@@ -200,5 +200,166 @@ describe('Property 7: Counters sum every increment exactly once', () => {
       }),
       { seed: 0x2026_1047, numRuns: 200 },
     );
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 8
+//
+// -0 and 0: `maxPolicy` stores the raised value as given and does not
+// normalise -0. `compareMax` orders them as equal, so a raise of -0 over 0
+// (or of 0 over -0) is a no-op, and a replica that receives -0 may decode it
+// as either zero. Every value check below therefore compares with
+// `compareMax`, never with `Object.is` or `toEqual`.
+
+/** Finite numbers: many small integers so equal values recur, both zeros, and extreme magnitudes. */
+const maxNumberArb: fc.Arbitrary<number> = fc.oneof(
+  { weight: 5, arbitrary: fc.integer({ min: -100, max: 100 }) },
+  { weight: 2, arbitrary: fc.constantFrom(0, -0, 1, -1) },
+  { weight: 2, arbitrary: fc.double({ noNaN: true, noDefaultInfinity: true }) },
+  {
+    weight: 1,
+    arbitrary: fc.constantFrom(Number.MAX_VALUE, -Number.MAX_VALUE, Number.MAX_SAFE_INTEGER, -Number.MIN_VALUE, Number.MIN_VALUE),
+  },
+);
+
+interface RaiseStep<V extends MaxValue> {
+  readonly kind: 'raise';
+  readonly at: number;
+  readonly v: V;
+}
+
+interface MaxScenario<V extends MaxValue> {
+  readonly replicas: number;
+  readonly d: V;
+  readonly steps: ReadonlyArray<RaiseStep<V> | DeliverStep>;
+  readonly final: readonly FinalPlan[];
+}
+
+const maxScenarioArb = <V extends MaxValue>(valueArb: fc.Arbitrary<V>): fc.Arbitrary<MaxScenario<V>> =>
+  fc.integer({ min: 2, max: 5 }).chain((replicas) =>
+    fc.record({
+      replicas: fc.constant(replicas),
+      d: valueArb,
+      steps: fc.array(
+        fc.oneof(
+          {
+            weight: 3,
+            arbitrary: fc.record({
+              kind: fc.constant('raise' as const),
+              at: fc.integer({ min: 0, max: replicas - 1 }),
+              v: valueArb,
+            }),
+          },
+          { weight: 2, arbitrary: deliverStepArb(replicas) },
+        ),
+        { maxLength: MAX_STEPS },
+      ),
+      final: fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas }),
+    }),
+  );
+
+const higher = (a: MaxValue, b: MaxValue): MaxValue => (compareMax(b, a) > 0 ? b : a);
+
+/** Runs one scenario and checks Property 8 throughout. */
+function checkMaxScenario<V extends MaxValue>({ replicas, d, steps, final }: MaxScenario<V>): void {
+  const spec = f.max(d) as MaxSpec;
+  const slotOf = (doc: Y.Doc): Y.Map<unknown> => doc.getMap('rv:f:level');
+  const target = (doc: Y.Doc): FieldTarget<MaxSpec> => ({ field: 'level', spec, slot: slotOf(doc) });
+  const r = createReplicas(replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    const read = (i: number): MaxValue => {
+      const res = maxPolicy.read(slotOf(docAt(i)), spec);
+      if (!res.ok) throw new Error(`replica ${i}: max field read as malformed`);
+      expect(typeof res.value).toBe(typeof d);
+      return res.value;
+    };
+    const expectSame = (actual: MaxValue, wanted: MaxValue, what: string): void => {
+      expect(compareMax(actual, wanted), `${what}: got ${String(actual)}, expected ${String(wanted)}`).toBe(0);
+    };
+
+    // writers[i]: the values replica i's raises wrote, in order.
+    const writers: Array<Array<{ readonly seq: number; readonly v: MaxValue }>> = range(replicas).map(() => []);
+    // received[i]: every log seq replica i has produced or been sent.
+    const received: Array<Set<number>> = range(replicas).map(() => new Set());
+    // The greatest of the default and every raise argument, written or not.
+    let expected: MaxValue = d;
+
+    // As in Property 7: a replica shows each writer's entry at the end of the
+    // longest gap-free prefix of that writer's updates it has received.
+    const visible = (i: number): MaxValue => {
+      let best: MaxValue = d;
+      for (const updates of writers) {
+        for (const u of updates) {
+          if (!(received[i] as Set<number>).has(u.seq)) break;
+          best = higher(best, u.v);
+        }
+      }
+      return best;
+    };
+
+    let last = range(replicas).map(read);
+    // Every replica matches the model and never reports less than before.
+    const checkAll = (when: string): void => {
+      last = range(replicas).map((i) => {
+        const now = read(i);
+        expectSame(now, visible(i), `${when}, replica ${i} vs model`);
+        expect(compareMax(now, last[i] as MaxValue), `${when}, replica ${i} went down`).toBeGreaterThanOrEqual(0);
+        return now;
+      });
+    };
+
+    for (const [k, step] of steps.entries()) {
+      if (step.kind === 'raise') {
+        const before = r.log.length;
+        const current = read(step.at);
+        maxPolicy.ops.raise(target(docAt(step.at)), r.ctx(step.at), step.v);
+        // Req 3.4: a raise at or below the merged value writes nothing; a higher one writes one update.
+        const raises = compareMax(step.v, current) > 0;
+        expect(r.log.length - before).toBe(raises ? 1 : 0);
+        if (raises) {
+          (writers[step.at] as Array<{ seq: number; v: MaxValue }>).push({ seq: before, v: step.v });
+          (received[step.at] as Set<number>).add(before);
+        }
+        expected = higher(expected, step.v);
+      } else {
+        const seqs = picked(step, r.log.length);
+        for (const to of step.to) {
+          r.deliver(to, seqs);
+          for (const s of seqs) (received[to] as Set<number>).add(s);
+        }
+      }
+      checkAll(`step ${k}`);
+    }
+
+    // Heal: every replica receives the whole log in its own order, with
+    // duplicates, one update at a time so no intermediate value can go down.
+    for (const i of range(replicas)) {
+      for (const seq of finalOrder(r.log.length, final[i] as FinalPlan)) {
+        r.deliver(i, [seq]);
+        (received[i] as Set<number>).add(seq);
+        checkAll(`final delivery of ${seq} to replica ${i}`);
+      }
+    }
+
+    const values = range(replicas).map(read);
+    for (const [i, v] of values.entries()) expectSame(v, expected, `final, replica ${i}`);
+    for (const v of values) expectSame(v, values[0] as MaxValue, 'final, replicas differ');
+  } finally {
+    r.destroy();
+  }
+}
+
+// Feature: kit-local-first-sync, Property 8: Max never goes down
+describe('Property 8: Max never goes down', () => {
+  it('a numeric max ends at the greatest of the default and every raise, and never drops on any replica', () => {
+    // **Validates: Requirements 3.3, 3.4**
+    fc.assert(fc.property(maxScenarioArb(maxNumberArb), checkMaxScenario), { seed: 0x2026_1048, numRuns: 200 });
+  }, 60_000);
+
+  it('a boolean max ends at the greatest of the default and every raise (false < true), and true never becomes false', () => {
+    // **Validates: Requirements 3.3, 3.4**
+    fc.assert(fc.property(maxScenarioArb(fc.boolean()), checkMaxScenario), { seed: 0x2026_1049, numRuns: 200 });
   }, 60_000);
 });
