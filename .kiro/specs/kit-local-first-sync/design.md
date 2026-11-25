@@ -274,14 +274,18 @@ function closeDoc(doc: RevenantDoc<unknown>): Promise<void>
 Each policy is an object implementing:
 
 ```ts
-interface Policy<Spec, Value, Ops> {
+interface Policy<Spec, Value, Ops, Initial = Value> {   // Initial: members to add for set, values to append for log
   name: PolicyName
-  create(parent: YMapLike, key: string, spec: Spec, initial?: Value, ctx: WriteCtx): void
+  create(parent: Y.Map<unknown>, key: string, spec: Spec, ctx: WriteCtx, initial?: Initial): void
   read(slot: unknown, spec: Spec, field?: string): { ok: true; value: Value } | { ok: false }   // shape check; field is the path, used only by claim
-  ops: { [K in keyof Ops]: (slot: unknown, ctx: WriteCtx, ...args: any[]) => void }
+  ops: { [K in keyof Ops]: (target: FieldTarget<Spec>, ctx: WriteCtx, ...args: any[]) => void }   // claim.claim returns ClaimResult
 }
-interface WriteCtx { deviceId: string; clientId: number; writerKey: string; now(): number; uuid(): string }
+// field is the Field path named in errors; slot is { parent, key } for lww and the Field's container for the other policies
+interface FieldTarget<Spec, Slot = unknown> { field: string; spec: Spec; slot: Slot }
+interface WriteCtx { deviceId: string; clientId: number; writerKey: string; now(): number; uuid(): string; origin?: unknown }   // origin: transaction origin, the engine passes LOCAL
 ```
+
+Each operation validates its arguments and then opens its own `doc.transact(fn, ctx.origin)`, opening none when the call is rejected or changes nothing.
 
 `writerKey = ${deviceId}:${clientId}`. Each session of each tab has its own key, so a writer slot only ever has one writer.
 
