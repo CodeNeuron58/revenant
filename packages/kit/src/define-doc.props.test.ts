@@ -11,13 +11,13 @@ import { SchemaError } from './errors';
 // ---------------------------------------------------------------------------
 
 /**
- * Valid Field and collection names: non-empty and free of `/`. Mixes random
- * graphemes with names that are easy to get wrong on plain objects
+ * Valid Field and collection names: non-empty and free of `/` and `.`. Mixes
+ * random graphemes with names that are easy to get wrong on plain objects
  * (`__proto__`, `constructor`, inherited method names), integer-like keys that
- * reorder in `Object.keys`, whitespace, dots and non-ASCII text.
+ * reorder in `Object.keys`, whitespace and non-ASCII text.
  */
 const validNameArb: fc.Arbitrary<string> = fc.oneof(
-  fc.string({ unit: 'grapheme', minLength: 1, maxLength: 12 }).filter((s) => !s.includes('/')),
+  fc.string({ unit: 'grapheme', minLength: 1, maxLength: 12 }).filter((s) => !s.includes('/') && !s.includes('.')),
   fc.constantFrom(
     '__proto__',
     'constructor',
@@ -32,8 +32,6 @@ const validNameArb: fc.Arbitrary<string> = fc.oneof(
     '0',
     '42',
     '-1',
-    '.',
-    'items.qty',
   ),
 );
 
@@ -392,9 +390,10 @@ describe('Property 2: Invalid schemas are rejected completely', () => {
         expect(error.message).toContain(`Every Field must declare exactly one policy: ${POLICY_NAMES.join(', ')}.`);
         for (const p of POLICY_NAMES) expect(error.message).toContain(p);
 
-        // Names every offending field and no valid one. Compared as a multiset,
-        // because a root field `a.b` and field `b` of collection `a` share a path.
+        // Names every offending field and no valid one. Names cannot contain
+        // '.', so each path names one declaration.
         expect(sorted(error.paths)).toEqual(sorted(offending.map((o) => o.path)));
+        expect(new Set(error.paths).size).toBe(error.paths.length);
         for (const { path, corruption } of offending) {
           // Req 1.4: a field without a policy is reported, never read as `lww`.
           expect(error.message).toContain(`  - ${path}: ${corruption.reason}`);

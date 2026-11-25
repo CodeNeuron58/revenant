@@ -150,6 +150,24 @@ describe('defineDoc with invalid fields', () => {
     expect([...err.paths].sort()).toEqual(['j', 'm', 'n', 's']);
   });
 
+  it("rejects '.' in Field and collection names alongside other offences", () => {
+    const err = schemaErrorOf(() =>
+      defineUntyped({
+        name: 'dotted',
+        fields: { 'a.b': f.lww(''), status: { policy: 'lwww' } },
+        collections: {
+          'items.v2': { fields: { label: f.lww('') } },
+          items: { fields: { 'q.ty': f.counter(), label: f.lww('') } },
+        },
+      }),
+    );
+    expect([...err.paths].sort()).toEqual(['a.b', 'items.q.ty', 'items.v2', 'status']);
+    expect(err.message).toContain("  - a.b: Field names must be non-empty and contain no '/' or '.'");
+    expect(err.message).toContain("  - items.q.ty: Field names must be non-empty and contain no '/' or '.'");
+    expect(err.message).toContain("  - items.v2: collection names must be non-empty and contain no '/' or '.'");
+    expect(err.message).toContain("  - status: unknown policy 'lwww'");
+  });
+
   it('rejects a collection without a fields object', () => {
     const err = schemaErrorOf(() =>
       defineUntyped({ name: 'bad-coll', fields: { t: f.text() }, collections: { items: {} } }),

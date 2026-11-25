@@ -235,7 +235,7 @@ function deepFreeze<T>(value: T): T {
 }
 
 function isValidName(name: string): boolean {
-  return name.length > 0 && !name.includes('/');
+  return name.length > 0 && !name.includes('/') && !name.includes('.');
 }
 
 function describePolicy(value: unknown): string {
@@ -336,7 +336,7 @@ function checkFields(
   for (const [name, decl] of Object.entries(raw)) {
     const path = prefix + name;
     if (!isValidName(name)) {
-      offences.push({ path, reason: "Field names must be non-empty and contain no '/'" });
+      offences.push({ path, reason: "Field names must be non-empty and contain no '/' or '.'" });
       continue;
     }
     const checked = checkField(name, decl);
@@ -378,7 +378,7 @@ export function defineDoc<const S extends SchemaInput>(schema: S & ValidSchema<S
   const collections: Record<string, CollectionDefinition> = Object.create(null);
   for (const [cname, cdecl] of Object.entries(rawCollections)) {
     if (!isValidName(cname)) {
-      offences.push({ path: cname, reason: "collection names must be non-empty and contain no '/'" });
+      offences.push({ path: cname, reason: "collection names must be non-empty and contain no '/' or '.'" });
       continue;
     }
     const cfields = isRecord(cdecl) ? cdecl['fields'] : undefined;
