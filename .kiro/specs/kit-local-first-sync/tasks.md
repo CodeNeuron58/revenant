@@ -103,7 +103,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Property 9: Set matches an add-wins observed-remove model**
     - **Validates: Requirements 3.5, 3.6**
 
-  - [ ]* 4.8 Write property test for text
+  - [x]* 4.8 Write property test for text
     - **Property 10: Text keeps every surviving character in author order**
     - **Validates: Requirements 3.7**
 

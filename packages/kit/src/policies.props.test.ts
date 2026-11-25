@@ -19,6 +19,7 @@ import {
   type MaxValue,
   type SetMember,
   type SetSpec,
+  type TextSpec,
 } from './define-doc';
 import {
   compareMax,
@@ -26,8 +27,10 @@ import {
   lwwPolicy,
   maxPolicy,
   setPolicy,
+  textPolicy,
   type FieldTarget,
   type MapEntry,
+  type TextSlot,
 } from './policies';
 
 // ---------------------------------------------------------------------------
@@ -939,5 +942,272 @@ describe('Property 9: Set matches an add-wins observed-remove model', () => {
     );
     expect(coverage.concurrentAddWins, 'too few concurrent add and remove pairs generated').toBeGreaterThanOrEqual(100);
     expect(coverage.effectiveRemoves, 'too few removes took effect').toBeGreaterThanOrEqual(100);
+  }, 120_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 10
+//
+// The text Field `notes` is a root field: its characters live in the root
+// type `rv:text:notes` and its `rev` under the key `notes` in the root map
+// `rv:rev`.
+//
+// Character identity. Every inserted character is fresh within a run: the
+// n-th character inserted is U+4E00 + n (CJK ideographs, one UTF-16 unit
+// each, never a surrogate; a run inserts at most MAX_STEPS * 4 of them). So a
+// character names its author, its op and its offset, and the test tracks
+// characters by value without reading Yjs internals.
+//
+// Model. `author` maps every inserted character to the replica that inserted
+// it. `deleted` holds every character some replica removed: the characters at
+// the deleted positions of that replica's local text when the op ran. The
+// merged text must hold exactly the inserted characters not in `deleted`.
+//
+// Order. Yjs never reorders items it has integrated: a later insert only goes
+// between existing items, and every replica ends with the same item list. So
+// two surviving characters that some replica once showed in some order keep
+// that order in the merged text; the test checks this against a snapshot of
+// every replica after every step. Author order (Req 3.7) is the case where
+// both characters come from one replica R. "The order R inserted them" means
+// the left-to-right order R itself gave them in its own text: a character R
+// inserts before one of its earlier characters stays before it. The check:
+// for each replica R, the final text restricted to R's surviving characters
+// equals R's own text just before the heal restricted to the same characters.
+// Every surviving character of R is in that text, as R inserted it and nobody
+// deleted it.
+//
+// replace(s) is modelled exactly. The new text is the old one with the span
+// [from, to) swapped for k fresh characters. As every character is unique,
+// replace's common prefix is exactly `from` and its common suffix exactly
+// `length - to` (fresh characters match nothing, and with k = 0 the two
+// characters around the span differ), so it deletes exactly the span and
+// inserts the fresh characters at `from`.
+
+const TEXT_FIELD = 'notes';
+const FIRST_CHAR = 0x4e00;
+
+type TextOpStep =
+  | { readonly kind: 'insert'; readonly at: number; readonly pos: number; readonly len: number }
+  | { readonly kind: 'delete'; readonly at: number; readonly pos: number; readonly len: number }
+  | { readonly kind: 'replace'; readonly at: number; readonly from: number; readonly span: number; readonly len: number };
+
+interface TextScenario {
+  readonly replicas: number;
+  readonly steps: ReadonlyArray<TextOpStep | DeliverStep>;
+  readonly final: readonly FinalPlan[];
+}
+
+/** Mostly 1 to 4 characters, sometimes 0 (a no-op). Positions are raw naturals reduced against the text length at run time. */
+const textLenArb: fc.Arbitrary<number> = fc.oneof(
+  { weight: 1, arbitrary: fc.constant(0) },
+  { weight: 6, arbitrary: fc.integer({ min: 1, max: 4 }) },
+);
+
+const textScenarioArb: fc.Arbitrary<TextScenario> = fc.integer({ min: 2, max: 5 }).chain((replicas) => {
+  const at = fc.integer({ min: 0, max: replicas - 1 });
+  return fc.record({
+    replicas: fc.constant(replicas),
+    steps: fc.array(
+      fc.oneof(
+        { weight: 3, arbitrary: fc.record({ kind: fc.constant('insert' as const), at, pos: fc.nat(), len: textLenArb }) },
+        { weight: 2, arbitrary: fc.record({ kind: fc.constant('delete' as const), at, pos: fc.nat(), len: textLenArb }) },
+        {
+          weight: 1,
+          arbitrary: fc.record({
+            kind: fc.constant('replace' as const),
+            at,
+            from: fc.nat(),
+            span: fc.nat(),
+            len: fc.integer({ min: 0, max: 3 }),
+          }),
+        },
+        { weight: 3, arbitrary: deliverStepArb(replicas) },
+      ),
+      { maxLength: MAX_STEPS, size: 'medium' },
+    ),
+    final: fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas }),
+  });
+});
+
+/** Counts across runs, so the test can show the interesting cases were generated. */
+interface TextCoverage {
+  /** Characters deleted by a replica other than their author. */
+  remoteDeletes: number;
+  /** Replace calls that changed the text. */
+  replaces: number;
+  /** Runs whose merged text holds surviving characters from two or more replicas. */
+  mixedAuthors: number;
+}
+
+function checkTextScenario({ replicas, steps, final }: TextScenario, coverage: TextCoverage): void {
+  const spec = f.text() as TextSpec;
+  const textOf = (doc: Y.Doc): Y.Text => doc.getText(`rv:text:${TEXT_FIELD}`);
+  const revOf = (doc: Y.Doc): Y.Map<unknown> => doc.getMap('rv:rev');
+  const target = (doc: Y.Doc): FieldTarget<TextSpec, TextSlot> => ({
+    field: TEXT_FIELD,
+    spec,
+    slot: { text: textOf(doc), rev: { parent: revOf(doc), key: TEXT_FIELD } },
+  });
+  const r = createReplicas(replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    const read = (i: number, when: string): string => {
+      const res = textPolicy.read(textOf(docAt(i)), spec);
+      if (!res.ok) throw new Error(`${when}, replica ${i}: text field read as malformed`);
+      return res.value;
+    };
+
+    let nextChar = FIRST_CHAR;
+    const fresh = (n: number): string => {
+      let s = '';
+      for (let k = 0; k < n; k++) s += String.fromCharCode(nextChar++);
+      return s;
+    };
+
+    const author = new Map<string, number>();
+    const deleted = new Set<string>();
+    const deletedBy: Array<Set<string>> = range(replicas).map(() => new Set());
+    const snapshots = new Set<string>();
+
+    // Every replica: no character twice, every character was inserted, and
+    // none that this replica deleted itself (local deletes are permanent).
+    const checkAll = (when: string): void => {
+      for (const i of range(replicas)) {
+        const s = read(i, when);
+        expect(new Set(s).size, `${when}, replica ${i}: a character appears twice`).toBe(s.length);
+        for (const ch of s) {
+          expect(author.has(ch), `${when}, replica ${i}: character never inserted`).toBe(true);
+          expect((deletedBy[i] as Set<string>).has(ch), `${when}, replica ${i}: its own delete came back`).toBe(false);
+        }
+        snapshots.add(s);
+      }
+    };
+
+    const runOp = (step: TextOpStep, when: string): void => {
+      const doc = docAt(step.at);
+      const ctx = r.ctx(step.at);
+      const prev = read(step.at, when);
+      const len = prev.length;
+      let inserted = '';
+      let removed = '';
+      let next: string;
+      let call: () => void;
+      if (step.kind === 'insert') {
+        const pos = step.pos % (len + 1);
+        const s = fresh(step.len);
+        inserted = s;
+        next = prev.slice(0, pos) + s + prev.slice(pos);
+        call = () => textPolicy.ops.insert(target(doc), ctx, pos, s);
+      } else if (step.kind === 'delete') {
+        const pos = len === 0 ? 0 : step.pos % len;
+        const n = Math.min(step.len, len - pos);
+        removed = prev.slice(pos, pos + n);
+        next = prev.slice(0, pos) + prev.slice(pos + n);
+        call = () => textPolicy.ops.delete(target(doc), ctx, pos, n);
+      } else {
+        const from = step.from % (len + 1);
+        const to = from + (step.span % (len - from + 1));
+        inserted = fresh(step.len);
+        removed = prev.slice(from, to);
+        const s = prev.slice(0, from) + inserted + prev.slice(to);
+        next = s;
+        call = () => textPolicy.ops.replace(target(doc), ctx, s);
+      }
+
+      const client = doc.clientID;
+      const clockBefore = clockOf(doc, client);
+      const revBefore = revOf(doc).get(TEXT_FIELD);
+      const logBefore = r.log.length;
+      call();
+      const changed = inserted !== '' || removed !== '';
+
+      expect(r.log.length - logBefore, `${when}: ${step.kind} records ${changed ? 'one update' : 'nothing'}`).toBe(
+        changed ? 1 : 0,
+      );
+      // Each inserted UTF-16 unit is one clock tick; a delete adds one more for `rev`.
+      expect(clockOf(doc, client) - clockBefore, `${when}: ${step.kind} clock advance`).toBe(
+        inserted.length + (removed !== '' ? 1 : 0),
+      );
+      const revAfter = revOf(doc).get(TEXT_FIELD);
+      if (removed !== '') {
+        expect(typeof revAfter, `${when}: rev after a delete`).toBe('string');
+        expect(revAfter, `${when}: a delete writes a new rev`).not.toBe(revBefore);
+      } else {
+        expect(revAfter, `${when}: an op with no delete leaves rev alone`).toBe(revBefore);
+      }
+      expect(read(step.at, when), `${when}: local text after ${step.kind}`).toBe(next);
+
+      for (const ch of inserted) author.set(ch, step.at);
+      for (const ch of removed) {
+        deleted.add(ch);
+        (deletedBy[step.at] as Set<string>).add(ch);
+        if (author.get(ch) !== step.at) coverage.remoteDeletes++;
+      }
+      if (step.kind === 'replace' && changed) coverage.replaces++;
+    };
+
+    checkAll('start');
+    for (const [k, step] of steps.entries()) {
+      const when = `step ${k}`;
+      if (step.kind === 'deliver') {
+        const seqs = picked(step, r.log.length);
+        for (const to of step.to) r.deliver(to, seqs);
+      } else {
+        runOp(step, when);
+      }
+      checkAll(when);
+    }
+
+    const beforeHeal = range(replicas).map((i) => read(i, 'before heal'));
+
+    // Heal: every replica receives the whole log in its own order, with duplicates.
+    for (const i of range(replicas)) r.deliver(i, finalOrder(r.log.length, final[i] as FinalPlan));
+
+    const sv0 = Y.encodeStateVector(docAt(0));
+    for (const i of range(replicas)) expect(Y.encodeStateVector(docAt(i)), `final, replica ${i} state vector`).toEqual(sv0);
+    checkAll('final');
+
+    const finals = range(replicas).map((i) => read(i, 'final'));
+    for (const [i, v] of finals.entries()) expect(v, `final, replica ${i} differs from replica 0`).toBe(finals[0]);
+    const out = [...(finals[0] as string)];
+
+    // Exactly the inserted characters that no replica deleted, each once.
+    const survivors = [...author.keys()].filter((ch) => !deleted.has(ch));
+    expect([...out].sort(), 'final characters vs inserted minus deleted').toEqual([...survivors].sort());
+
+    // Author order: each replica's surviving characters keep its own order.
+    for (const i of range(replicas)) {
+      const mine = (ch: string): boolean => author.get(ch) === i && !deleted.has(ch);
+      expect(out.filter(mine).join(''), `final, replica ${i}: its characters out of its own order`).toBe(
+        [...(beforeHeal[i] as string)].filter(mine).join(''),
+      );
+    }
+
+    // Any surviving characters a replica once showed together keep that order.
+    for (const snap of snapshots) {
+      const kept = new Set([...snap].filter((ch) => !deleted.has(ch)));
+      expect(out.filter((ch) => kept.has(ch)).join(''), 'final reorders characters a replica had shown').toBe(
+        [...snap].filter((ch) => kept.has(ch)).join(''),
+      );
+    }
+
+    if (new Set(survivors.map((ch) => author.get(ch))).size >= 2) coverage.mixedAuthors++;
+  } finally {
+    r.destroy();
+  }
+}
+
+// Feature: kit-local-first-sync, Property 10: Text keeps every surviving character in author order
+describe('Property 10: Text keeps every surviving character in author order', () => {
+  it('concurrent inserts, deletes and replaces merge to every undeleted character, in each author’s order, on every replica', () => {
+    // **Validates: Requirements 3.7**
+    const coverage: TextCoverage = { remoteDeletes: 0, replaces: 0, mixedAuthors: 0 };
+    fc.assert(
+      fc.property(textScenarioArb, (s) => checkTextScenario(s, coverage)),
+      { seed: 0x2026_104e, numRuns: 200 },
+    );
+    expect(coverage.remoteDeletes, 'too few characters deleted by another replica').toBeGreaterThanOrEqual(100);
+    expect(coverage.replaces, 'too few replaces changed the text').toBeGreaterThanOrEqual(100);
+    expect(coverage.mixedAuthors, 'too few runs merged characters from two replicas').toBeGreaterThanOrEqual(50);
   }, 120_000);
 });
