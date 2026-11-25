@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import { createReplicas, type Replicas } from '../test/replicas';
 import {
   f,
+  type ClaimSpec,
   type CounterSpec,
   type JsonValue,
   type LogSpec,
@@ -13,6 +14,8 @@ import {
 } from './define-doc';
 import { CounterRangeError } from './errors';
 import {
+  claimPolicy,
+  compareClaims,
   compareMax,
   counterPolicy,
   logPolicy,
@@ -21,10 +24,13 @@ import {
   recordTextSlot,
   setPolicy,
   textPolicy,
+  type Claimant,
+  type ClaimValue,
   type FieldTarget,
   type LogEntry,
   type MapEntry,
   type TextSlot,
+  type WriteCtx,
 } from './policies';
 
 // Root layout from the design: lww in `rv:root`, counter and max in `rv:f:<field>`.
@@ -483,6 +489,165 @@ describe('log', () => {
     logPolicy.create(record, 'deliveries', deliveries, r.ctx(0), [entry(1, 'x'), entry(2, 'y')]);
     const res = logPolicy.read(record.get('deliveries'), deliveries);
     expect(res.ok && res.value.map((e) => (e.value as Delivery).note)).toEqual(['x', 'y']);
+  });
+});
+
+// Root layout: claim in `rv:f:<field>`.
+const courier = f.claim() as ClaimSpec;
+const claimAt = (d: Y.Doc): FieldTarget<ClaimSpec> => ({ field: 'courier', spec: courier, slot: d.getMap('rv:f:courier') });
+const readClaim = (d: Y.Doc): ClaimValue => {
+  const res = claimPolicy.read(d.getMap('rv:f:courier'), courier, 'courier');
+  if (!res.ok) throw new Error('claim read failed');
+  return res.value;
+};
+
+/** A write context for replica `i` whose clock and Device_Id the test fixes. */
+function claimCtx(r: Replicas, i: number, at: number, deviceId?: string): WriteCtx {
+  const base = r.ctx(i);
+  return { ...base, deviceId: deviceId ?? base.deviceId, now: () => at, uuid: base.uuid };
+}
+
+function permutations<T>(xs: readonly T[]): T[][] {
+  if (xs.length <= 1) return [[...xs]];
+  return xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p]));
+}
+
+/** Makes one concurrent claim per entry on its own replica, then checks every delivery permutation, with duplicates. */
+function expectConcurrentClaims(claims: readonly { at: number; deviceId?: string }[]): ClaimValue {
+  const n = claims.length;
+  const made = createReplicas(n);
+  const mine = claims.map((c, i) => claimPolicy.ops.claim(claimAt(doc(made, i)), claimCtx(made, i, c.at, c.deviceId)));
+  const claimants = mine.map((res) => {
+    if (!res.ok) throw new Error('concurrent claim was rejected');
+    return res.claimant;
+  });
+  const sorted = [...claimants].sort(compareClaims);
+  const updates = made.log.map((u) => u.update);
+  expect(updates).toHaveLength(n);
+
+  let first: ClaimValue | undefined;
+  for (const order of permutations(updates.map((_, i) => i))) {
+    for (const withDupes of [order, [...order, ...order.slice().reverse()]]) {
+      const d = new Y.Doc();
+      for (const seq of withDupes) Y.applyUpdate(d, updates[seq] as Uint8Array);
+      const v = readClaim(d);
+      expect(v.winner).toEqual(sorted[0]);
+      expect(v.conflict).toEqual({ field: 'courier', winner: sorted[0], claimants: sorted });
+      expect(v.conflict?.winner).toBe(v.conflict?.claimants[0]);
+      first ??= v;
+      expect(v).toEqual(first);
+    }
+  }
+  made.deliverAll();
+  for (const d of made.docs) expect(readClaim(d)).toEqual(first);
+  return first as ClaimValue;
+}
+
+describe('claim', () => {
+  it('orders claims by at, then Device_Id, then claimId, by UTF-16 code units', () => {
+    const c = (at: number, deviceId: string, claimId: string) => ({ at, deviceId, claimId });
+    expect(compareClaims(c(1, 'z', 'z'), c(2, 'a', 'a'))).toBeLessThan(0);
+    expect(compareClaims(c(1, 'B', 'z'), c(1, 'a', 'a'))).toBeLessThan(0); // 'B' (66) < 'a' (97)
+    expect(compareClaims(c(1, 'a', 'k1'), c(1, 'a', 'k2'))).toBeLessThan(0);
+    expect(compareClaims(c(1, 'a', 'k'), c(1, 'a', 'k'))).toBe(0);
+  });
+
+  it('a single claim wins on every replica with no Conflict_Record', () => {
+    const r = createReplicas(3);
+    const res = claimPolicy.ops.claim(claimAt(doc(r, 1)), claimCtx(r, 1, 1000));
+    expect(res).toEqual({ ok: true, claimant: { claimId: expect.any(String), deviceId: 'device-1', at: 1000 } });
+    r.deliverAll();
+    for (const d of r.docs) {
+      expect(readClaim(d)).toEqual({ winner: (res as { claimant: Claimant }).claimant, conflict: null });
+    }
+    expect(doc(r, 0).getMap('rv:f:courier').toJSON()).toEqual({
+      [(res as { claimant: Claimant }).claimant.claimId]: { deviceId: 'device-1', at: 1000 },
+    });
+  });
+
+  it('two or three concurrent claims pick the same winner and record every claimant in any order', () => {
+    expect(expectConcurrentClaims([{ at: 20 }, { at: 10 }]).winner?.deviceId).toBe('device-1');
+    expect(expectConcurrentClaims([{ at: 30 }, { at: 5 }, { at: 12 }]).winner?.deviceId).toBe('device-1');
+  });
+
+  it('equal at falls through to the smaller Device_Id', () => {
+    const v = expectConcurrentClaims([{ at: 7, deviceId: 'dev-b' }, { at: 7, deviceId: 'dev-a' }, { at: 7, deviceId: 'dev-c' }]);
+    expect(v.conflict?.claimants.map((c) => c.deviceId)).toEqual(['dev-a', 'dev-b', 'dev-c']);
+  });
+
+  it('equal at and Device_Id (one device, two tabs) falls through to claimId and lists both claims', () => {
+    const v = expectConcurrentClaims([{ at: 7, deviceId: 'phone' }, { at: 7, deviceId: 'phone' }]);
+    expect(v.conflict?.claimants).toHaveLength(2);
+    const ids = v.conflict?.claimants.map((c) => c.claimId) ?? [];
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).toEqual([...ids].sort());
+    expect(v.winner?.claimId).toBe(ids[0]);
+  });
+
+  it('a claim on a replica that already sees a winner returns already-claimed and emits no update', () => {
+    const r = createReplicas(2);
+    const first = claimPolicy.ops.claim(claimAt(doc(r, 0)), claimCtx(r, 0, 50));
+    if (!first.ok) throw new Error('first claim rejected');
+    r.deliverAll();
+    for (const i of [1, 0]) {
+      const d = doc(r, i);
+      const target = claimAt(d);
+      const transactions = countTransactions(d);
+      const logged = r.log.length;
+      const res = claimPolicy.ops.claim(target, claimCtx(r, i, 1)); // an earlier time still loses: it was not concurrent
+      expect(res).toEqual({ ok: false, reason: 'already-claimed', winner: first.claimant });
+      expect({ log: r.log.length, transactions: transactions() }).toEqual({ log: logged, transactions: 0 });
+    }
+    expect(readClaim(doc(r, 1)).conflict).toBeNull();
+  });
+
+  it('ignores invalid entries, which do not block a claim, and keeps the Conflict_Record through later updates', () => {
+    const r = createReplicas(2);
+    const raw = doc(r, 0).getMap('rv:f:courier');
+    raw.set('bad-1', 'not an object');
+    raw.set('bad-2', { deviceId: '', at: 1 });
+    raw.set('bad-3', { deviceId: 'x', at: 1.5 });
+    raw.set('bad-4', { deviceId: 'x', at: '1' });
+    raw.set('bad-5', [{ deviceId: 'x', at: 1 }]);
+    raw.set('bad-6', new Y.Map());
+    raw.set('', { deviceId: 'x', at: 1 });
+    expect(readClaim(doc(r, 0))).toEqual({ winner: null, conflict: null });
+
+    const a = claimPolicy.ops.claim(claimAt(doc(r, 0)), claimCtx(r, 0, 9));
+    const b = claimPolicy.ops.claim(claimAt(doc(r, 1)), claimCtx(r, 1, 3));
+    if (!a.ok || !b.ok) throw new Error('claim rejected');
+    r.deliverAll();
+    const expected = { winner: b.claimant, conflict: { field: 'courier', winner: b.claimant, claimants: [b.claimant, a.claimant] } };
+    for (const d of r.docs) expect(readClaim(d)).toEqual(expected);
+
+    counterPolicy.ops.increment(counterAt(doc(r, 0)), r.ctx(0), 1);
+    lwwPolicy.ops.set(lwwAt(doc(r, 1)), r.ctx(1), 'later');
+    raw.set('bad-7', { at: 0 });
+    r.deliverAll();
+    for (const d of r.docs) expect(readClaim(d)).toEqual(expected);
+  });
+
+  it('names the Field path in the Conflict_Record and creates empty record containers', () => {
+    const r = createReplicas(1);
+    const record = new Y.Map<unknown>();
+    doc(r, 0).getMap('rv:c:items').set('rec-1', record);
+    claimPolicy.create(record, 'courier', courier, r.ctx(0));
+    expect(claimPolicy.read(record.get('courier'), courier, 'items/rec-1/courier')).toEqual({
+      ok: true,
+      value: { winner: null, conflict: null },
+    });
+    const slot = record.get('courier') as Y.Map<unknown>;
+    slot.set('k1', { deviceId: 'a', at: 1 });
+    slot.set('k2', { deviceId: 'b', at: 1 });
+    const res = claimPolicy.read(slot, courier, 'items/rec-1/courier');
+    expect(res.ok && res.value.conflict?.field).toBe('items/rec-1/courier');
+    expect(() => claimPolicy.create(record, 'c2', courier, r.ctx(0), true as never)).toThrow(TypeError);
+    expect(claimPolicy.read('not a map', courier)).toEqual({ ok: false });
+    expect(() => claimPolicy.ops.claim({ field: 'courier', spec: courier, slot: 'x' }, r.ctx(0))).toThrow(TypeError);
+  });
+
+  it('offers claim and nothing else, so a claim is never released or deleted', () => {
+    expect(Object.keys(claimPolicy.ops)).toEqual(['claim']);
   });
 });
 

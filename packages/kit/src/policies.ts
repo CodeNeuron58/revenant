@@ -10,6 +10,7 @@
 
 import * as Y from 'yjs';
 import type {
+  ClaimSpec,
   CounterSpec,
   JsonValue,
   LogSpec,
@@ -76,8 +77,10 @@ export interface Policy<Spec, Value, Ops extends Readonly<Record<string, AnyOp>>
   /**
    * Shape check of the stored data: for `lww` the stored value (`undefined`
    * when never written), for the others the container. Never throws.
+   * `field` is the Field path; only `claim` uses it, to name the Field in its
+   * Conflict_Record.
    */
-  read(slot: unknown, spec: Spec): ReadResult<Value>;
+  read(slot: unknown, spec: Spec, field?: string): ReadResult<Value>;
   readonly ops: Ops;
 }
 
@@ -610,6 +613,127 @@ export const logPolicy: Policy<LogSpec, readonly LogEntry[], LogOps, readonly Js
       const arr = target.slot;
       if (!(arr instanceof Y.Array)) throw new TypeError(`Field '${target.field}': its stored container is malformed`);
       transact(arr, target.field, ctx, () => (arr as Y.Array<LogEntry>).push([newEntry(ctx, v)]));
+    },
+  }),
+});
+
+// ---------------------------------------------------------------------------
+// claim: Y.Map<claimId, { deviceId, at }> (design.md, "Merge policies" table,
+// claim row, and "Claim rules (user decision 2)").
+//
+// Each claim writes one fresh key (claimId = ctx.uuid()), so every key has a
+// single writer and concurrent claims never overwrite each other. Claims are
+// never deleted and there is no release operation. The winner is the minimum
+// valid claim under `compareClaims`, which depends only on the set of claims,
+// never on arrival order (Req 3.9).
+//
+// A claim made while this Replica already shows a valid claim writes nothing
+// and returns `already-claimed` (Req 3.15, design "Claims after a visible
+// winner"). So every stored claim beyond the first was concurrent, and the
+// Conflict_Record lists exactly the Concurrent_Claims (Req 3.10, 3.14).
+//
+// A stored entry is valid when its key is a non-empty string and its value is
+// a plain object with a non-empty string `deviceId` and a safe-integer `at`
+// (integer ms). Extra properties are ignored. Invalid entries are skipped one
+// by one (design "Validation of reads"): they never win, never appear in a
+// Conflict_Record and never block a claim.
+
+/** One claim. `at` is `Date.now()` on the claiming device, in integer ms. */
+export interface Claimant {
+  readonly claimId: string;
+  readonly deviceId: string;
+  readonly at: number;
+}
+
+/**
+ * Strict total order on claims: earlier `at` first, then smaller Device_Id,
+ * then smaller `claimId` (same device, same ms). Strings compare by UTF-16
+ * code units.
+ */
+export function compareClaims(a: Claimant, b: Claimant): number {
+  if (a.at !== b.at) return a.at < b.at ? -1 : 1; // earlier timestamp first
+  if (a.deviceId !== b.deviceId) return a.deviceId < b.deviceId ? -1 : 1; // then smaller Device_Id (UTF-16 code-unit order)
+  if (a.claimId !== b.claimId) return a.claimId < b.claimId ? -1 : 1; // then smaller claimId (same device, same ms)
+  return 0; // same claim
+}
+
+/** Every Concurrent_Claim on one Field. `claimants` is sorted by `compareClaims` and `winner === claimants[0]`. */
+export interface ConflictRecord {
+  readonly field: string;
+  readonly winner: Claimant;
+  readonly claimants: readonly Claimant[];
+}
+
+export type ClaimResult =
+  | { readonly ok: true; readonly claimant: Claimant }
+  | { readonly ok: false; readonly reason: 'already-claimed'; readonly winner: Claimant };
+
+/** The read value of a `claim` Field. */
+export interface ClaimValue {
+  readonly winner: Claimant | null;
+  readonly conflict: ConflictRecord | null;
+}
+
+function claimant(claimId: unknown, v: unknown): Claimant | null {
+  if (typeof claimId !== 'string' || claimId === '') return null;
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+  const proto: unknown = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const { deviceId, at } = v as Record<string, unknown>;
+  if (typeof deviceId !== 'string' || deviceId === '' || !Number.isSafeInteger(at)) return null;
+  return Object.freeze({ claimId, deviceId, at: at as number });
+}
+
+/** Every valid claim in a claim container, sorted by `compareClaims`, or `null` when the container is not a `Y.Map`. */
+export function claimantsOf(slot: unknown): readonly Claimant[] | null {
+  const map = asMap(slot);
+  if (map === null) return null;
+  const out: Claimant[] = [];
+  for (const [key, v] of map.entries()) {
+    const c = claimant(key, v);
+    if (c !== null) out.push(c);
+  }
+  return Object.freeze(out.sort(compareClaims));
+}
+
+function claimValue(field: string, claims: readonly Claimant[]): ClaimValue {
+  const winner = claims[0] ?? null;
+  const conflict = winner !== null && claims.length >= 2 ? Object.freeze({ field, winner, claimants: claims }) : null;
+  return Object.freeze({ winner, conflict });
+}
+
+export type ClaimOps = {
+  /**
+   * Claims the Field for this device. When a valid claim is already visible,
+   * writes nothing and returns `already-claimed` with the current winner.
+   */
+  readonly claim: (target: FieldTarget<ClaimSpec>, ctx: WriteCtx) => ClaimResult;
+};
+
+/** A record's claim container starts empty: no Field is claimed at creation, so `create` takes no initial value. */
+export const claimPolicy: Policy<ClaimSpec, ClaimValue, ClaimOps, never> = Object.freeze({
+  name: 'claim',
+  create(parent: Y.Map<unknown>, key: string, _spec: ClaimSpec, ctx: WriteCtx, initial?: never): void {
+    if (initial !== undefined) throw new TypeError(`Field '${key}': a 'claim' Field takes no initial value`);
+    transact(parent, key, ctx, () => parent.set(key, new Y.Map<unknown>()));
+  },
+  read(slot: unknown, _spec: ClaimSpec, field = ''): ReadResult<ClaimValue> {
+    const claims = claimantsOf(slot);
+    return claims === null ? { ok: false } : { ok: true, value: claimValue(field, claims) };
+  },
+  ops: Object.freeze({
+    claim(target: FieldTarget<ClaimSpec>, ctx: WriteCtx): ClaimResult {
+      const map = requireMap(target);
+      const winner = claimantsOf(map)?.[0];
+      if (winner !== undefined) return Object.freeze({ ok: false, reason: 'already-claimed', winner });
+      const at = ctx.now();
+      if (!Number.isSafeInteger(at)) throw new TypeError(`Field '${target.field}': claim time must be an integer ms`);
+      const mine = Object.freeze({ claimId: ctx.uuid(), deviceId: ctx.deviceId, at });
+      if (claimant(mine.claimId, mine) === null) {
+        throw new TypeError(`Field '${target.field}': claim needs a non-empty claim id and Device_Id`);
+      }
+      transact(map, target.field, ctx, () => map.set(mine.claimId, { deviceId: mine.deviceId, at: mine.at }));
+      return Object.freeze({ ok: true, claimant: mine });
     },
   }),
 });

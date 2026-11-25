@@ -79,7 +79,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `log`: `Y.Array<{ id, at, by, value }>` with `append(value)` only; `read` skips entries that fail `validate`
     - _Requirements: 3.5, 3.6, 3.7, 3.8, 3.12_
 
-  - [ ] 4.3 Implement the `claim` policy
+  - [x] 4.3 Implement the `claim` policy
     - `Claimant`, `compareClaims` (earliest `at`, then smaller Device_Id, then smaller `claimId`), `ConflictRecord`, `ClaimResult`
     - `Y.Map<claimId, { deviceId, at }>`; `claim()` returns `already-claimed` with the current winner and writes nothing when this Replica already shows a valid claim
     - `winner()` is the minimum valid claim; `conflict()` is non-null only with two or more valid claims and lists every claim sorted by `compareClaims`; invalid entries are ignored; claims are never deleted
