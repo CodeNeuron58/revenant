@@ -65,7 +65,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 1.2, 1.7_
 
 - [ ] 4. Merge policies in `packages/kit/src/policies.ts`
-  - [ ] 4.1 Implement the policy interface and the `lww`, `counter` and `max` policies
+  - [x] 4.1 Implement the policy interface and the `lww`, `counter` and `max` policies
     - `Policy<Spec, Value, Ops>` with `create`, `read` (shape check returning `{ ok: true, value } | { ok: false }`) and `ops`; `WriteCtx` with `deviceId`, `clientId`, `writerKey`, `now`, `uuid`
     - `lww`: value stored under the field key; `set(v)`
     - `counter`: `Y.Map<writerKey, number>`; `increment(n)` rejects non-safe-integer `n` or a result outside ±(2^53 − 1) with `CounterRangeError(field)` before any transaction; read is `default + Σ entries`
