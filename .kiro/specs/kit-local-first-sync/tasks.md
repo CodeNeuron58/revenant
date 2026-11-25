@@ -49,7 +49,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Return a frozen `DocDefinition` with `name`, `fields` and `collections` maps of `{ name, policy, valueType }`; never fill in a default policy
     - _Requirements: 1.1, 1.3, 1.4, 1.7, 1.8, 1.9_
 
-  - [ ]* 3.2 Write property test for valid schema definitions
+  - [x]* 3.2 Write property test for valid schema definitions
     - **Property 1: Valid schema definitions mirror their declarations**
     - **Validates: Requirements 1.1, 1.8**
     - `src/define-doc.props.test.ts`, fixed `seed`, `numRuns >= 100`, tag comment `// Feature: kit-local-first-sync, Property 1: ...`
