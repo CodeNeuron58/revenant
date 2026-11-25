@@ -209,6 +209,7 @@ export function defineDoc<const S extends SchemaInput>(schema: S & ValidSchema<S
 
 - **Compile-time checks (Req 1.2, 1.5, 1.6).** `fields` is typed `Record<string, FieldSpec>`, and `FieldSpec` is a discriminated union on a single string literal `policy`. A declaration without `policy`, with an unknown policy, or with `policy: 'lww' | 'counter'` (more than one) fails assignability, and TypeScript reports the error on that property. `ValidSchema<S>` maps each field to `never` when `S['fields'][K]['policy']` is a union, so a widened union is rejected as well. Field handle types are derived per policy, so `doc.fields.qty.set(5)` on a `counter` field is a type error because `CounterHandle` has no `set`.
 - **Runtime checks (Req 1.3, 1.7).** `defineDoc` validates every field of the root and of each collection before returning anything. It collects all offending fields and throws one `SchemaError` whose message names the schema, every offending field path (`items.qty`), and the seven accepted policies. A schema with zero fields across root and collections throws `SchemaError("Schema '<name>' declares no Fields")`.
+- **Names (Req 1.10).** Field names and collection names must be non-empty and contain neither `/` nor `.`. No `/`, because write paths look like `items/<id>/qty`. No `.`, because error paths are `<collection>.<field>` and each must name exactly one declaration. An invalid name is reported in the same single `SchemaError` as every other offence.
 - **No defaults (Req 1.4).** The builders are the only source of `policy`. `defineDoc` never fills one in.
 - **Result (Req 1.1).** `DocDefinition` exposes `name`, and `fields` / `collections` as frozen maps of `{ name, policy, valueType }`.
 
@@ -485,7 +486,7 @@ For any schema built only from the `f.*` builders, with random field names sprea
 
 ### Property 2: Invalid schemas are rejected completely
 
-For any schema in which a random non-empty subset of fields has a missing policy, an unknown policy string or an array of several policies, `defineDoc` throws a `SchemaError` whose message contains the schema name, every offending field path, and all seven policy names, and returns no definition. No field without an explicit `policy` ends up as `lww`.
+For any schema in which a random non-empty subset of fields has a missing policy, an unknown policy string or an array of several policies, `defineDoc` throws a `SchemaError` whose message contains the schema name, every offending field path, and all seven policy names, and returns no definition. No field without an explicit `policy` ends up as `lww`. Generated names always satisfy Req 1.10, so every offence comes from a policy.
 
 **Validates: Requirements 1.3, 1.4**
 

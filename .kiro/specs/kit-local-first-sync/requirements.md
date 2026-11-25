@@ -61,6 +61,7 @@ A field without a merge policy cannot be written or synced. Séance (QR) sync is
 7. IF defineDoc receives a Schema that contains zero Field declarations across its root-level Fields and all of its Record_Collections, THEN THE defineDoc SHALL throw an error that names the Schema and states that it declares no Fields.
 8. WHEN defineDoc receives a Schema that declares one or more Record_Collections, THE defineDoc SHALL return a Schema definition that records, for each Record_Collection, the collection name and, for each Field of its Records, the Field name, its value type and its declared Merge_Policy.
 9. THE defineDoc SHALL apply criteria 2, 3 and 4 to every Field of every Record_Collection in the same way as to root-level Fields, and an error raised under criterion 3 SHALL name each offending Record Field by its collection name and Field name.
+10. IF defineDoc receives a Schema in which the name of a root-level Field, a Record_Collection or a Record Field is empty or contains `/` or `.`, THEN THE defineDoc SHALL throw one error that names the Schema and every offending name by its path, together with any other offences found in the same Schema, and SHALL return no Schema definition, partial or otherwise.
 
 ### Requirement 2: No field is written or synced without a merge policy
 
