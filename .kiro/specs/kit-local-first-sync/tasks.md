@@ -116,7 +116,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 3.9, 3.10, 3.14, 3.15**
     - Generate timestamp ties and same-device claims from two writer keys
 
-  - [ ]* 4.11 Write property test for convergence across all policies
+  - [x]* 4.11 Write property test for convergence across all policies
     - **Property 6: Replicas converge regardless of order and duplication**
     - **Validates: Requirements 3.1**
     - 2 to 8 raw replicas, all seven policies, any permutation with duplicates

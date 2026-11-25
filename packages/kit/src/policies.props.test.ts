@@ -32,6 +32,7 @@ import {
   lwwPolicy,
   makeWriterKey,
   maxPolicy,
+  recordTextSlot,
   setPolicy,
   textPolicy,
   type Claimant,
@@ -1834,5 +1835,517 @@ describe('Property 12: Claims have one order-independent winner and a complete C
     expect(coverage.fullTies, 'too few runs where only the claim id breaks the tie').toBeGreaterThanOrEqual(8);
     expect(coverage.threePlus, 'too few Conflict_Records with three or more claimants').toBeGreaterThanOrEqual(20);
     expect(coverage.alreadyClaimed, 'too few claim attempts after a visible winner').toBeGreaterThanOrEqual(600);
+  }, 240_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 6
+//
+// Policy-level version on raw Y.Docs from `createReplicas`. Every policy has
+// one root Field in its design location (`lww` in `rv:root`; counter, max,
+// set and claim in `rv:f:<field>`; text in `rv:text:<field>` with its `rev`
+// in `rv:rev`; log in `rv:log:<field>`), and the collection `rv:c:items`
+// holds records whose map has one Field per policy, all created through each
+// policy's `create` in the record's one creation transaction.
+//
+// `valuesOf` and `conflictsOf` below stand in for the DocEngine's `values()`
+// and `conflicts()`, which do not exist yet. The engine-level version of this
+// property is deferred to task 5.
+//
+// Snapshots are compared with every -0 read as 0: a `max` Field keeps a local
+// -0 while a peer decodes it as 0, and `lww` values may lose the sign the
+// same way. Everything else must match exactly.
+
+type ConvPolicy = 'lww' | 'counter' | 'max' | 'set' | 'text' | 'log' | 'claim';
+const CONV_POLICIES: readonly ConvPolicy[] = ['lww', 'counter', 'max', 'set', 'text', 'log', 'claim'];
+
+/** Field names per policy, at the root and inside an `items` record. */
+type ConvNames = { readonly [P in ConvPolicy]: string };
+const CONV_ROOT: ConvNames = {
+  lww: 'title',
+  counter: 'stock',
+  max: 'urgency',
+  set: 'zones',
+  text: 'notes',
+  log: 'deliveries',
+  claim: 'driver',
+};
+const CONV_REC: ConvNames = {
+  lww: 'label',
+  counter: 'qty',
+  max: 'done',
+  set: 'tags',
+  text: 'note',
+  log: 'events',
+  claim: 'courier',
+};
+const CONV_COLLECTION = 'items';
+
+interface ConvSpecs {
+  readonly lww: LwwSpec;
+  readonly counter: CounterSpec;
+  readonly max: MaxSpec;
+  readonly set: SetSpec;
+  readonly text: TextSpec;
+  readonly log: LogSpec;
+  readonly claim: ClaimSpec;
+}
+
+/** Where each Field of one location lives. `text` is null when a record's text container is malformed. */
+interface ConvLoc {
+  readonly names: ConvNames;
+  readonly specs: ConvSpecs;
+  /** The Field path named in errors and in a Conflict_Record (`title`, `items.label`). */
+  readonly path: (name: string) => string;
+  readonly lww: MapEntry;
+  readonly counter: unknown;
+  readonly max: unknown;
+  readonly set: unknown;
+  readonly text: TextSlot | null;
+  /** What `textPolicy.read` takes: the root Y.Text or the record's text container. */
+  readonly textRead: unknown;
+  readonly log: unknown;
+  readonly claim: unknown;
+}
+
+function convRootLoc(doc: Y.Doc, specs: ConvSpecs): ConvLoc {
+  const n = CONV_ROOT;
+  const text = doc.getText(`rv:text:${n.text}`);
+  return {
+    names: n,
+    specs,
+    path: (name) => name,
+    lww: { parent: doc.getMap('rv:root'), key: n.lww },
+    counter: doc.getMap(`rv:f:${n.counter}`),
+    max: doc.getMap(`rv:f:${n.max}`),
+    set: doc.getMap(`rv:f:${n.set}`),
+    text: { text, rev: { parent: doc.getMap('rv:rev'), key: n.text } },
+    textRead: text,
+    log: doc.getArray(`rv:log:${n.log}`),
+    claim: doc.getMap(`rv:f:${n.claim}`),
+  };
+}
+
+function convRecordLoc(rec: Y.Map<unknown>, specs: ConvSpecs): ConvLoc {
+  const n = CONV_REC;
+  return {
+    names: n,
+    specs,
+    path: (name) => `${CONV_COLLECTION}.${name}`,
+    lww: { parent: rec, key: n.lww },
+    counter: rec.get(n.counter),
+    max: rec.get(n.max),
+    set: rec.get(n.set),
+    text: recordTextSlot(rec.get(n.text)),
+    textRead: rec.get(n.text),
+    log: rec.get(n.log),
+    claim: rec.get(n.claim),
+  };
+}
+
+const convCollection = (doc: Y.Doc): Y.Map<unknown> => doc.getMap(`rv:c:${CONV_COLLECTION}`);
+
+/** The records `doc` holds, in ascending id order. */
+function convRecords(doc: Y.Doc, who: string): Array<readonly [string, Y.Map<unknown>]> {
+  const out: Array<readonly [string, Y.Map<unknown>]> = [];
+  for (const [id, rec] of convCollection(doc).entries()) {
+    if (!(rec instanceof Y.Map)) throw new Error(`${who}: record ${id} is not a Y.Map`);
+    out.push([id, rec as Y.Map<unknown>]);
+  }
+  return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function mustRead<V>(res: { readonly ok: true; readonly value: V } | { readonly ok: false }, who: string, field: string): V {
+  if (!res.ok) throw new Error(`${who}: Field '${field}' read as malformed`);
+  return res.value;
+}
+
+/** Every Field of one location read through its policy, as plain data (sets as arrays in member order). */
+function readConvLoc(loc: ConvLoc, who: string): Record<string, unknown> {
+  const { names: n, specs: s, path } = loc;
+  return {
+    [n.lww]: mustRead(lwwPolicy.read(loc.lww.parent.get(loc.lww.key), s.lww, path(n.lww)), who, path(n.lww)),
+    [n.counter]: mustRead(counterPolicy.read(loc.counter, s.counter, path(n.counter)), who, path(n.counter)),
+    [n.max]: mustRead(maxPolicy.read(loc.max, s.max, path(n.max)), who, path(n.max)),
+    [n.set]: [...mustRead(setPolicy.read(loc.set, s.set, path(n.set)), who, path(n.set))],
+    [n.text]: mustRead(textPolicy.read(loc.textRead, s.text, path(n.text)), who, path(n.text)),
+    [n.log]: mustRead(logPolicy.read(loc.log, s.log, path(n.log)), who, path(n.log)),
+    [n.claim]: mustRead(claimPolicy.read(loc.claim, s.claim, path(n.claim)), who, path(n.claim)),
+  };
+}
+
+interface ConvDocSpecs {
+  readonly root: ConvSpecs;
+  readonly rec: ConvSpecs;
+}
+
+/** Stand-in for the engine's `values()`: the root Fields and every record, keyed by id. */
+function valuesOf(doc: Y.Doc, specs: ConvDocSpecs, who: string): Record<string, unknown> {
+  const items: Record<string, unknown> = {};
+  for (const [id, rec] of convRecords(doc, who)) items[id] = readConvLoc(convRecordLoc(rec, specs.rec), `${who}, record ${id}`);
+  return { root: readConvLoc(convRootLoc(doc, specs.root), who), [CONV_COLLECTION]: items };
+}
+
+type ConvConflict = NonNullable<ClaimValue['conflict']>;
+
+/** Stand-in for the engine's `conflicts()`: every non-null claim Conflict_Record, root first, then records by id. */
+function conflictsOf(doc: Y.Doc, specs: ConvDocSpecs, who: string): Array<{ readonly record: string | null; readonly conflict: ConvConflict }> {
+  const out: Array<{ readonly record: string | null; readonly conflict: ConvConflict }> = [];
+  const take = (record: string | null, loc: ConvLoc): void => {
+    const path = loc.path(loc.names.claim);
+    const v = mustRead(claimPolicy.read(loc.claim, loc.specs.claim, path), who, path);
+    if (v.conflict !== null) out.push({ record, conflict: v.conflict });
+  };
+  take(null, convRootLoc(doc, specs.root));
+  for (const [id, rec] of convRecords(doc, who)) take(id, convRecordLoc(rec, specs.rec));
+  return out;
+}
+
+/** A deep copy with every -0 replaced by 0. */
+function zeroSign(v: unknown): unknown {
+  if (typeof v === 'number') return Object.is(v, -0) ? 0 : v;
+  if (Array.isArray(v)) return v.map(zeroSign);
+  if (typeof v === 'object' && v !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) Object.defineProperty(out, k, { value: zeroSign(x), enumerable: true });
+    return out;
+  }
+  return v;
+}
+
+/** The state vector as `[client, clock]` pairs in client order. */
+const stateVectorOf = (doc: Y.Doc): Array<[number, number]> =>
+  [...Y.decodeStateVector(Y.encodeStateVector(doc)).entries()].sort(([a], [b]) => a - b);
+
+type ConvOp =
+  | { readonly kind: 'lww'; readonly value: JsonValue }
+  | { readonly kind: 'inc'; readonly n: number }
+  /** Root `urgency` raises to `n`; a record's boolean `done` raises to `b`. */
+  | { readonly kind: 'raise'; readonly n: number; readonly b: boolean }
+  /** `m` picks a pool member (mod pool size). */
+  | { readonly kind: 'setAdd'; readonly m: number }
+  /** `m` picks one of the replica's current members (mod count), or a pool member when the set is empty. */
+  | { readonly kind: 'setRemove'; readonly m: number }
+  | { readonly kind: 'textInsert'; readonly pos: number; readonly s: string }
+  | { readonly kind: 'textDelete'; readonly pos: number; readonly len: number }
+  | { readonly kind: 'textReplace'; readonly s: string }
+  | { readonly kind: 'append'; readonly value: JsonValue }
+  /** A claim with Device_Id `device` at time `t`, both from small pools so ties are common. */
+  | { readonly kind: 'claim'; readonly device: string; readonly t: number };
+
+const CONV_OP_POLICY: { readonly [K in ConvOp['kind']]: ConvPolicy } = {
+  lww: 'lww',
+  inc: 'counter',
+  raise: 'max',
+  setAdd: 'set',
+  setRemove: 'set',
+  textInsert: 'text',
+  textDelete: 'text',
+  textReplace: 'text',
+  append: 'log',
+  claim: 'claim',
+};
+
+interface ConvOpStep {
+  readonly kind: 'op';
+  readonly at: number;
+  /** null: the root Field. A number picks one of the records the replica holds (mod count). */
+  readonly rec: number | null;
+  readonly op: ConvOp;
+}
+
+/** Creates a record with every Field, in one transaction, on replica `at`. */
+interface ConvCreateStep {
+  readonly kind: 'create';
+  readonly at: number;
+  readonly label: JsonValue | undefined;
+  readonly qty: number;
+  readonly done: boolean;
+  /** Pool indexes of the initial `tags` members. */
+  readonly tags: readonly number[];
+  readonly note: string;
+  readonly events: readonly JsonValue[];
+}
+
+interface ConvScenario {
+  readonly replicas: number;
+  readonly lwwDefault: JsonValue;
+  readonly counterDefault: number;
+  readonly maxDefault: number;
+  /** Members of the root string set. */
+  readonly stringPool: readonly SetMember[];
+  /** Members of the record number set (may hold both zeros). */
+  readonly numberPool: readonly SetMember[];
+  readonly steps: ReadonlyArray<ConvOpStep | ConvCreateStep | DeliverStep>;
+  readonly final: readonly FinalPlan[];
+  /** The second full delivery, for idempotence. */
+  readonly again: readonly FinalPlan[];
+}
+
+const convTextArb: fc.Arbitrary<string> = fc.string({ unit: fc.constantFrom('a', 'b', 'c', 'd'), minLength: 1, maxLength: 4 });
+
+// Claims weigh more because a claim after a visible winner writes nothing,
+// and concurrent claims are what make a Conflict_Record.
+const convOpArb: fc.Arbitrary<ConvOp> = fc.oneof(
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('lww' as const), value: lwwValueArb }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('inc' as const), n: incrementArb }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('raise' as const), n: maxNumberArb, b: fc.boolean() }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('setAdd' as const), m: fc.nat() }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('setRemove' as const), m: fc.nat() }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('textInsert' as const), pos: fc.nat(), s: convTextArb }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({ kind: fc.constant('textDelete' as const), pos: fc.nat(), len: fc.integer({ min: 1, max: 4 }) }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant('textReplace' as const),
+      s: fc.string({ unit: fc.constantFrom('a', 'b', 'c', 'd'), maxLength: 6 }),
+    }),
+  },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('append' as const), value: lwwValueArb }) },
+  { weight: 3, arbitrary: fc.record({ kind: fc.constant('claim' as const), device: claimDeviceArb, t: claimAtArb }) },
+);
+
+const convScenarioArb: fc.Arbitrary<ConvScenario> = fc.integer({ min: 2, max: 8 }).chain((replicas) => {
+  const at = fc.integer({ min: 0, max: replicas - 1 });
+  const plans = fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas });
+  return fc.record({
+    replicas: fc.constant(replicas),
+    lwwDefault: lwwValueArb,
+    counterDefault: counterDefaultArb,
+    // Small defaults, so raises usually write; Property 8 covers extreme defaults.
+    maxDefault: fc.integer({ min: -100, max: 100 }),
+    stringPool: stringPoolArb,
+    numberPool: numberPoolArb,
+    steps: fc.array(
+      fc.oneof(
+        {
+          weight: 8,
+          arbitrary: fc.record({
+            kind: fc.constant('op' as const),
+            at,
+            rec: fc.oneof({ weight: 1, arbitrary: fc.constant(null) }, { weight: 1, arbitrary: fc.nat() }),
+            op: convOpArb,
+          }),
+        },
+        {
+          weight: 1,
+          arbitrary: fc.record({
+            kind: fc.constant('create' as const),
+            at,
+            label: fc.option(lwwValueArb, { nil: undefined }),
+            qty: incrementArb,
+            done: fc.boolean(),
+            tags: fc.array(fc.nat(), { maxLength: 3 }),
+            note: fc.string({ unit: fc.constantFrom('a', 'b', 'c', 'd'), maxLength: 4 }),
+            events: fc.array(lwwValueArb, { maxLength: 2 }),
+          }),
+        },
+        { weight: 3, arbitrary: deliverStepArb(replicas) },
+      ),
+      // At least 10 steps, so most runs touch several policies (measured: 14 all-seven runs with no minimum, 18 with 10).
+      { minLength: 10, maxLength: MAX_STEPS, size: 'medium' },
+    ),
+    final: plans,
+    again: plans,
+  });
+});
+
+interface ConvCoverage {
+  /** Runs with five or more replicas. */
+  fivePlus: number;
+  /** Runs in which every one of the seven policies emitted at least one update. */
+  allSeven: number;
+  /** Runs that wrote a record Field from a replica other than the record's creator. */
+  remoteRecordWrites: number;
+  /** Runs that end with at least one Conflict_Record. */
+  conflicts: number;
+  /** Runs that end with a text Field holding a character. */
+  text: number;
+}
+
+function convSpecsOf(s: ConvScenario): ConvDocSpecs {
+  return {
+    root: {
+      lww: f.lww(s.lwwDefault) as LwwSpec,
+      counter: f.counter(s.counterDefault) as CounterSpec,
+      max: f.max(s.maxDefault) as MaxSpec,
+      set: f.set('string') as SetSpec,
+      text: f.text() as TextSpec,
+      log: f.log() as LogSpec,
+      claim: f.claim() as ClaimSpec,
+    },
+    rec: {
+      lww: f.lww('untitled') as LwwSpec,
+      counter: f.counter(0) as CounterSpec,
+      max: f.max(false) as MaxSpec,
+      set: f.set('number') as SetSpec,
+      text: f.text() as TextSpec,
+      log: f.log() as LogSpec,
+      claim: f.claim() as ClaimSpec,
+    },
+  };
+}
+
+/** Runs one op on replica `i` at `loc`. Arguments are derived from the replica's current state, so every op is valid. */
+function runConvOp(doc: Y.Doc, ctx: WriteCtx, loc: ConvLoc, op: ConvOp, pool: readonly SetMember[], who: string): void {
+  const { names: n, specs: s, path } = loc;
+  switch (op.kind) {
+    case 'lww':
+      lwwPolicy.ops.set({ field: path(n.lww), spec: s.lww, slot: loc.lww }, ctx, op.value);
+      return;
+    case 'inc':
+      counterPolicy.ops.increment({ field: path(n.counter), spec: s.counter, slot: loc.counter }, ctx, op.n);
+      return;
+    case 'raise': {
+      const v: MaxValue = typeof s.max.default === 'boolean' ? op.b : op.n;
+      maxPolicy.ops.raise({ field: path(n.max), spec: s.max, slot: loc.max }, ctx, v);
+      return;
+    }
+    case 'setAdd':
+    case 'setRemove': {
+      const target: FieldTarget<SetSpec> = { field: path(n.set), spec: s.set, slot: loc.set };
+      if (op.kind === 'setAdd') {
+        setPolicy.ops.add(target, ctx, pool[op.m % pool.length] as SetMember);
+        return;
+      }
+      const current = [...mustRead(setPolicy.read(loc.set, s.set), who, path(n.set))];
+      const member = current.length > 0 ? current[op.m % current.length] : pool[op.m % pool.length];
+      setPolicy.ops.remove(target, ctx, member as SetMember);
+      return;
+    }
+    case 'textInsert':
+    case 'textDelete':
+    case 'textReplace': {
+      if (loc.text === null) throw new Error(`${who}: text container is malformed`);
+      const target: FieldTarget<TextSpec, TextSlot> = { field: path(n.text), spec: s.text, slot: loc.text };
+      const len = mustRead(textPolicy.read(loc.textRead, s.text), who, path(n.text)).length;
+      if (op.kind === 'textInsert') textPolicy.ops.insert(target, ctx, op.pos % (len + 1), op.s);
+      else if (op.kind === 'textReplace') textPolicy.ops.replace(target, ctx, op.s);
+      else {
+        const from = len === 0 ? 0 : op.pos % len;
+        textPolicy.ops.delete(target, ctx, from, Math.min(op.len, len - from));
+      }
+      return;
+    }
+    case 'append':
+      logPolicy.ops.append({ field: path(n.log), spec: s.log, slot: loc.log }, ctx, op.value);
+      return;
+    case 'claim':
+      claimPolicy.ops.claim(
+        { field: path(n.claim), spec: s.claim, slot: loc.claim },
+        claimCtx(doc, op.device, () => op.t, () => ctx.uuid()),
+      );
+      return;
+  }
+}
+
+function checkConvScenario(s: ConvScenario, coverage: ConvCoverage): void {
+  const specs = convSpecsOf(s);
+  const r = createReplicas(s.replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    const wrote = new Set<ConvPolicy>();
+    const creatorOf = new Map<string, number>();
+    let remoteRecordWrite = false;
+
+    for (const [k, step] of s.steps.entries()) {
+      const who = `step ${k} (${step.kind})`;
+      if (step.kind === 'deliver') {
+        const seqs = picked(step, r.log.length);
+        for (const to of step.to) r.deliver(to, seqs);
+        continue;
+      }
+      const doc = docAt(step.at);
+      const ctx = r.ctx(step.at);
+      const before = r.log.length;
+      if (step.kind === 'create') {
+        const id = ctx.uuid();
+        const rs = specs.rec;
+        const n = CONV_REC;
+        const tags = step.tags.map((t) => s.numberPool[t % s.numberPool.length] as SetMember);
+        doc.transact(() => {
+          const rec = new Y.Map<unknown>();
+          convCollection(doc).set(id, rec);
+          lwwPolicy.create(rec, n.lww, rs.lww, ctx, step.label);
+          counterPolicy.create(rec, n.counter, rs.counter, ctx, step.qty);
+          maxPolicy.create(rec, n.max, rs.max, ctx, step.done);
+          setPolicy.create(rec, n.set, rs.set, ctx, tags);
+          textPolicy.create(rec, n.text, rs.text, ctx, step.note);
+          logPolicy.create(rec, n.log, rs.log, ctx, step.events);
+          claimPolicy.create(rec, n.claim, rs.claim, ctx);
+        });
+        expect(r.log.length - before, `${who}: record creation is one update`).toBe(1);
+        creatorOf.set(id, step.at);
+        continue;
+      }
+      let loc: ConvLoc;
+      if (step.rec === null) loc = convRootLoc(doc, specs.root);
+      else {
+        const records = convRecords(doc, who);
+        const chosen = records[step.rec % Math.max(records.length, 1)];
+        if (chosen === undefined) continue; // this replica holds no record yet
+        loc = convRecordLoc(chosen[1], specs.rec);
+        if (creatorOf.get(chosen[0]) !== step.at) remoteRecordWrite = true;
+      }
+      const pool = step.rec === null ? s.stringPool : s.numberPool;
+      runConvOp(doc, ctx, loc, step.op, pool, who);
+      const emitted = r.log.length - before;
+      expect(emitted, `${who}: one op emits at most one update`).toBeLessThanOrEqual(1);
+      if (emitted === 1) wrote.add(CONV_OP_POLICY[step.op.kind]);
+    }
+
+    // Heal: every replica receives the whole log in its own order, with duplicates.
+    for (const i of range(s.replicas)) r.deliver(i, finalOrder(r.log.length, s.final[i] as FinalPlan));
+
+    const values = range(s.replicas).map((i) => valuesOf(docAt(i), specs, `final, replica ${i}`));
+    const conflicts = range(s.replicas).map((i) => conflictsOf(docAt(i), specs, `final, replica ${i}`));
+    const vectors = range(s.replicas).map((i) => stateVectorOf(docAt(i)));
+    for (const i of range(s.replicas).slice(1)) {
+      expect(zeroSign(values[i]), `final, replica ${i} values vs replica 0`).toEqual(zeroSign(values[0]));
+      expect(conflicts[i], `final, replica ${i} conflicts vs replica 0`).toEqual(conflicts[0]);
+      expect(vectors[i], `final, replica ${i} state vector vs replica 0`).toEqual(vectors[0]);
+    }
+
+    // Idempotence: the whole log again, in another order with duplicates, changes nothing.
+    const logLength = r.log.length;
+    for (const i of range(s.replicas)) {
+      r.deliver(i, finalOrder(logLength, s.again[(i + 1) % s.replicas] as FinalPlan));
+      const who = `redelivered, replica ${i}`;
+      expect(valuesOf(docAt(i), specs, who), `${who}: values`).toEqual(values[i]);
+      expect(conflictsOf(docAt(i), specs, who), `${who}: conflicts`).toEqual(conflicts[i]);
+      expect(stateVectorOf(docAt(i)), `${who}: state vector`).toEqual(vectors[i]);
+    }
+    expect(r.log.length, 'redelivery recorded new local updates').toBe(logLength);
+
+    if (s.replicas >= 5) coverage.fivePlus++;
+    if (CONV_POLICIES.every((p) => wrote.has(p))) coverage.allSeven++;
+    if (remoteRecordWrite) coverage.remoteRecordWrites++;
+    if ((conflicts[0] ?? []).length > 0) coverage.conflicts++;
+    const v0 = values[0] as { root: Record<string, unknown>; items: Record<string, Record<string, unknown>> };
+    const texts = [v0.root[CONV_ROOT.text], ...Object.values(v0.items).map((rec) => rec[CONV_REC.text])];
+    if (texts.some((t) => typeof t === 'string' && t.length > 0)) coverage.text++;
+  } finally {
+    r.destroy();
+  }
+}
+
+// Feature: kit-local-first-sync, Property 6: Replicas converge regardless of order and duplication
+describe('Property 6: Replicas converge regardless of order and duplication', () => {
+  it('2 to 8 replicas editing all seven policies converge to equal values, conflicts and state vectors, whatever the delivery order and duplicates', () => {
+    // **Validates: Requirements 3.1**
+    const coverage: ConvCoverage = { fivePlus: 0, allSeven: 0, remoteRecordWrites: 0, conflicts: 0, text: 0 };
+    fc.assert(
+      fc.property(convScenarioArb, (s) => checkConvScenario(s, coverage)),
+      { seed: 0x2026_1052, numRuns: 200 },
+    );
+    // Measured with this seed: 98, 18, 104, 34 and 190.
+    expect(coverage.fivePlus, 'too few runs with five or more replicas').toBeGreaterThanOrEqual(70);
+    expect(coverage.allSeven, 'too few runs in which all seven policies wrote').toBeGreaterThanOrEqual(10);
+    expect(coverage.remoteRecordWrites, 'too few runs writing a record from a replica that did not create it').toBeGreaterThanOrEqual(70);
+    expect(coverage.conflicts, 'too few runs ending with a Conflict_Record').toBeGreaterThanOrEqual(20);
+    expect(coverage.text, 'too few runs ending with non-empty text').toBeGreaterThanOrEqual(150);
   }, 240_000);
 });
