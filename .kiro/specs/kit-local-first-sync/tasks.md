@@ -126,7 +126,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 3.6, 3.13, 3.14, 3.15_
 
 - [ ] 5. DocEngine: typed handles, writes and reads
-  - [ ] 5.1 Implement the engine core for root fields
+  - [x] 5.1 Implement the engine core for root fields
     - `src/origins.ts`: `LOCAL`, `CHANNEL`, `SERVER` transaction origins
     - `src/doc-engine.ts`: one `Y.Doc` per engine; the Yjs layout from the design (`rv:root`, `rv:f:<field>`, `rv:text:<field>`, `rv:rev`, `rv:log:<field>`); typed `FieldHandles` derived per policy so a missing operation is a type error; `write(path, op, ...args)` that throws `UnknownFieldError` or `PolicyOperationError` before any transaction; `transact(fn)`; `subscribe`; `values()`
     - Each handle call runs one synchronous `ydoc.transact(fn, LOCAL)` and notifies subscribers from `afterTransaction` before returning
