@@ -107,7 +107,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Property 10: Text keeps every surviving character in author order**
     - **Validates: Requirements 3.7**
 
-  - [ ]* 4.9 Write property test for logs
+  - [x]* 4.9 Write property test for logs
     - **Property 11: Logs are append-only, exactly once, in a shared order**
     - **Validates: Requirements 3.8**
 

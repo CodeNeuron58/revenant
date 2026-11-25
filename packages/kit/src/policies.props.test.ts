@@ -14,6 +14,7 @@ import {
   f,
   type CounterSpec,
   type JsonValue,
+  type LogSpec,
   type LwwSpec,
   type MaxSpec,
   type MaxValue,
@@ -24,11 +25,13 @@ import {
 import {
   compareMax,
   counterPolicy,
+  logPolicy,
   lwwPolicy,
   maxPolicy,
   setPolicy,
   textPolicy,
   type FieldTarget,
+  type LogEntry,
   type MapEntry,
   type TextSlot,
 } from './policies';
@@ -1210,4 +1213,290 @@ describe('Property 10: Text keeps every surviving character in author order', ()
     expect(coverage.replaces, 'too few replaces changed the text').toBeGreaterThanOrEqual(100);
     expect(coverage.mixedAuthors, 'too few runs merged characters from two replicas').toBeGreaterThanOrEqual(50);
   }, 120_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 11
+//
+// The log Field `events` is a root field in the root type `rv:log:events`.
+//
+// Entry ids come from `r.ctx(i).uuid()`, which `test/replicas.ts` builds as
+// `device-<i>-uuid-<n>`. The replica index is part of the id, so ids never
+// collide across replicas; the test still checks that every accepted id is new.
+//
+// Model. Every accepted append is one Yjs struct by its replica's client, at
+// the clock read just before it (checked). As in Property 9, the state vector
+// says exactly which appends a replica has integrated: append A is integrated
+// on replica i iff `clockOf(docs[i], A.client) > A.clock`. Yjs holds back a
+// struct whose earlier same-client structs or whose left neighbour is missing,
+// and the state vector counts only integrated structs. So the ids a replica
+// reads must be exactly its integrated appends, and one author's integrated
+// appends are always a prefix of that author's appends.
+//
+// Order. An append goes to the end of its replica's local array, after the
+// replica's own earlier entries, and Yjs never reorders integrated items. So
+// each author's entries keep append order on every replica, and every
+// snapshot any replica showed is a subsequence of the final shared sequence.
+//
+// Validation. Half the scenarios declare a `validate` that rejects top-level
+// strings and throws on null (a throwing validate counts as a rejection). Rare
+// non-JSON values (NaN, ±Infinity, undefined) are rejected by every log field.
+// A rejected append must throw TypeError and record no update; as every read
+// entry must match an accepted append by id, its value never appears.
+
+const LOG_FIELD = 'events';
+
+/** Rejects top-level strings and throws on null. */
+const strictLogValidate = (v: unknown): v is JsonValue => {
+  if (v === null) throw new Error('null is not a log value here');
+  return typeof v !== 'string';
+};
+
+/** Independent of `logPolicy`: whether an append of `v` must be rejected. */
+const logRejects = (strict: boolean, v: unknown): boolean =>
+  v === undefined ||
+  (typeof v === 'number' && !Number.isFinite(v)) ||
+  (strict && (v === null || typeof v === 'string'));
+
+interface AppendStep {
+  readonly kind: 'append';
+  readonly at: number;
+  /** Usually JSON; sometimes a non-JSON value that every log field rejects. */
+  readonly v: unknown;
+}
+
+interface LogScenario {
+  readonly replicas: number;
+  readonly strict: boolean;
+  readonly steps: ReadonlyArray<AppendStep | DeliverStep>;
+  readonly final: readonly FinalPlan[];
+}
+
+const logValueArb: fc.Arbitrary<unknown> = fc.oneof(
+  { weight: 12, arbitrary: fc.jsonValue({ maxDepth: 2 }) },
+  { weight: 1, arbitrary: fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined) },
+);
+
+const logScenarioArb: fc.Arbitrary<LogScenario> = fc.integer({ min: 2, max: 5 }).chain((replicas) =>
+  fc.record({
+    replicas: fc.constant(replicas),
+    strict: fc.boolean(),
+    steps: fc.array(
+      fc.oneof(
+        {
+          weight: 3,
+          arbitrary: fc.record({
+            kind: fc.constant('append' as const),
+            at: fc.integer({ min: 0, max: replicas - 1 }),
+            v: logValueArb,
+          }),
+        },
+        { weight: 2, arbitrary: deliverStepArb(replicas) },
+      ),
+      { maxLength: MAX_STEPS, size: 'medium' },
+    ),
+    final: fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas }),
+  }),
+);
+
+/** Counts across runs, so the test can show the interesting cases were generated. */
+interface LogCoverage {
+  /** Appends rejected before any transaction. */
+  rejected: number;
+  /** Checks where a replica had received an append's update but Yjs had not integrated it yet. */
+  heldBack: number;
+  /** Runs whose final sequence holds entries from two or more replicas. */
+  mixedAuthors: number;
+  /** Runs whose final sequence interleaves authors (some author's entries are not contiguous). */
+  interleaved: number;
+}
+
+function checkLogScenario({ replicas, strict, steps, final }: LogScenario, coverage: LogCoverage): void {
+  const spec = (strict ? f.log(strictLogValidate) : f.log()) as LogSpec;
+  const slotOf = (doc: Y.Doc): Y.Array<unknown> => doc.getArray(`rv:log:${LOG_FIELD}`);
+  const target = (doc: Y.Doc): FieldTarget<LogSpec> => ({ field: LOG_FIELD, spec, slot: slotOf(doc) });
+  const r = createReplicas(replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+
+    interface AppendEvent {
+      readonly seq: number;
+      readonly by: number;
+      readonly client: number;
+      readonly clock: number;
+      readonly entry: LogEntry;
+    }
+    const appends: AppendEvent[] = [];
+    const byId = new Map<string, AppendEvent>();
+    const received: Array<Set<number>> = range(replicas).map(() => new Set());
+    const snapshots = new Map<string, readonly string[]>();
+
+    const read = (i: number, when: string): readonly LogEntry[] => {
+      const res = logPolicy.read(slotOf(docAt(i)), spec);
+      if (!res.ok) throw new Error(`${when}, replica ${i}: log field read as malformed`);
+      expect(Object.isFrozen(res.value), `${when}, replica ${i}: read is not frozen`).toBe(true);
+      return res.value;
+    };
+
+    const integrated = (i: number, a: AppendEvent): boolean => clockOf(docAt(i), a.client) > a.clock;
+
+    /** Every replica: no duplicate ids, only accepted entries, exactly the integrated ones, each author in append order. */
+    const checkAll = (when: string): void => {
+      for (const i of range(replicas)) {
+        const entries = read(i, when);
+        const ids = entries.map((e) => e.id);
+        expect(new Set(ids).size, `${when}, replica ${i}: an entry appears twice`).toBe(ids.length);
+        for (const e of entries) {
+          const a = byId.get(e.id);
+          if (a === undefined) throw new Error(`${when}, replica ${i}: entry ${e.id} was never appended`);
+          expect(e.by, `${when}, replica ${i}: entry ${e.id} author`).toBe(a.entry.by);
+          expect(e.at, `${when}, replica ${i}: entry ${e.id} time`).toBe(a.entry.at);
+          expect(jsonEqual(e.value, a.entry.value), `${when}, replica ${i}: entry ${e.id} value`).toBe(true);
+        }
+        const integ = appends.filter((a) => integrated(i, a));
+        for (const a of integ) {
+          expect((received[i] as Set<number>).has(a.seq), `${when}, replica ${i}: append ${a.seq} integrated unreceived`).toBe(true);
+        }
+        coverage.heldBack += appends.filter((a) => (received[i] as Set<number>).has(a.seq) && !integrated(i, a)).length;
+        expect([...ids].sort(), `${when}, replica ${i}: entries vs integrated appends`).toEqual(
+          integ.map((a) => a.entry.id).sort(),
+        );
+        // Each author's entries here are that author's first appends, in append order.
+        for (const author of range(replicas)) {
+          const mine = appends.filter((a) => a.by === author);
+          const shown = ids.filter((id) => byId.get(id)?.by === author);
+          expect(shown, `${when}, replica ${i}: author ${author}'s entries out of append order`).toEqual(
+            mine.slice(0, shown.length).map((a) => a.entry.id),
+          );
+        }
+        snapshots.set(ids.join('\n'), ids);
+      }
+    };
+
+    const append = (step: AppendStep, when: string): void => {
+      const doc = docAt(step.at);
+      const ctx = r.ctx(step.at);
+      const client = doc.clientID;
+      const clock = clockOf(doc, client);
+      const before = r.log.length;
+      const lengthBefore = read(step.at, when).length;
+      if (logRejects(strict, step.v)) {
+        expect(() => logPolicy.ops.append(target(doc), ctx, step.v as JsonValue), `${when}: rejected append`).toThrow(
+          TypeError,
+        );
+        expect(r.log.length - before, `${when}: a rejected append records nothing`).toBe(0);
+        expect(clockOf(doc, client), `${when}: a rejected append writes no struct`).toBe(clock);
+        expect(read(step.at, when).length, `${when}: a rejected append adds no entry`).toBe(lengthBefore);
+        coverage.rejected++;
+        return;
+      }
+      logPolicy.ops.append(target(doc), ctx, step.v as JsonValue);
+      expect(r.log.length - before, `${when}: an append records exactly one update`).toBe(1);
+      expect(clockOf(doc, client), `${when}: an append is one struct`).toBe(clock + 1);
+      const local = read(step.at, when);
+      expect(local.length, `${when}: an append adds one entry locally`).toBe(lengthBefore + 1);
+      const entry = local.at(-1) as LogEntry;
+      expect(byId.has(entry.id), `${when}: entry id ${entry.id} reused`).toBe(false);
+      expect(entry.by, `${when}: entry author`).toBe(ctx.deviceId);
+      expect(Number.isFinite(entry.at), `${when}: entry time`).toBe(true);
+      expect(jsonEqual(entry.value, step.v), `${when}: entry value`).toBe(true);
+      const ev: AppendEvent = { seq: before, by: step.at, client, clock, entry };
+      appends.push(ev);
+      byId.set(entry.id, ev);
+      (received[step.at] as Set<number>).add(before);
+    };
+
+    checkAll('start');
+    for (const [k, step] of steps.entries()) {
+      const when = `step ${k}`;
+      if (step.kind === 'append') {
+        append(step, when);
+      } else {
+        const seqs = picked(step, r.log.length);
+        for (const to of step.to) {
+          r.deliver(to, seqs);
+          for (const s of seqs) (received[to] as Set<number>).add(s);
+        }
+      }
+      checkAll(when);
+    }
+
+    // Heal: every replica receives the whole log in its own order, with duplicates.
+    for (const i of range(replicas)) {
+      const order = finalOrder(r.log.length, final[i] as FinalPlan);
+      r.deliver(i, order);
+      for (const s of order) (received[i] as Set<number>).add(s);
+    }
+
+    const sv0 = Y.encodeStateVector(docAt(0));
+    for (const i of range(replicas)) expect(Y.encodeStateVector(docAt(i)), `final, replica ${i} state vector`).toEqual(sv0);
+    checkAll('final');
+
+    // One shared sequence on every replica, entry by entry.
+    const finals = range(replicas).map((i) => read(i, 'final'));
+    const first = finals[0] as readonly LogEntry[];
+    for (const [i, seq] of finals.entries()) {
+      expect(seq.length, `final, replica ${i} length vs replica 0`).toBe(first.length);
+      for (const [k, e] of seq.entries()) {
+        const o = first[k] as LogEntry;
+        expect([e.id, e.at, e.by], `final, replica ${i} entry ${k} vs replica 0`).toEqual([o.id, o.at, o.by]);
+        expect(jsonEqual(e.value, o.value), `final, replica ${i} entry ${k} value vs replica 0`).toBe(true);
+      }
+    }
+
+    // Every accepted entry exactly once, each author's entries in append order.
+    const out = first.map((e) => e.id);
+    expect([...out].sort(), 'final entries vs accepted appends').toEqual(appends.map((a) => a.entry.id).sort());
+    for (const author of range(replicas)) {
+      expect(
+        out.filter((id) => byId.get(id)?.by === author),
+        `final, author ${author}'s entries out of append order`,
+      ).toEqual(appends.filter((a) => a.by === author).map((a) => a.entry.id));
+    }
+
+    // Never reordered: every earlier snapshot is a subsequence of the final sequence.
+    for (const snap of snapshots.values()) {
+      const held = new Set(snap);
+      expect(out.filter((id) => held.has(id)), 'final reorders entries a replica had shown').toEqual(snap);
+    }
+
+    const authors = out.map((id) => byId.get(id)?.by);
+    if (new Set(authors).size >= 2) coverage.mixedAuthors++;
+    const runs = authors.filter((a, k) => k === 0 || authors[k - 1] !== a).length;
+    if (runs > new Set(authors).size) coverage.interleaved++;
+  } finally {
+    r.destroy();
+  }
+}
+
+/** `true` only when `A` and `B` are the same type. */
+type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+// Feature: kit-local-first-sync, Property 11: Logs are append-only, exactly once, in a shared order
+describe('Property 11: Logs are append-only, exactly once, in a shared order', () => {
+  it('appends delivered in any order with duplicates end as one shared sequence holding each entry once, in each author’s order', () => {
+    // **Validates: Requirements 3.8**
+    const coverage: LogCoverage = { rejected: 0, heldBack: 0, mixedAuthors: 0, interleaved: 0 };
+    fc.assert(
+      fc.property(logScenarioArb, (s) => checkLogScenario(s, coverage)),
+      { seed: 0x2026_104f, numRuns: 200 },
+    );
+    expect(coverage.rejected, 'too few rejected appends generated').toBeGreaterThanOrEqual(100);
+    expect(coverage.heldBack, 'too few appends held back by Yjs for a missing dependency').toBeGreaterThanOrEqual(100);
+    expect(coverage.mixedAuthors, 'too few runs merged entries from two replicas').toBeGreaterThanOrEqual(100);
+    expect(coverage.interleaved, 'too few runs interleaved authors').toBeGreaterThanOrEqual(50);
+  }, 120_000);
+
+  it('the log policy offers append and no other operation', () => {
+    // **Validates: Requirements 3.8**
+    // Type level: `pnpm typecheck` fails if `LogOps` gains or loses an operation.
+    const onlyAppend: Exact<keyof typeof logPolicy.ops, 'append'> = true;
+    expect(onlyAppend).toBe(true);
+    // @ts-expect-error a log has no remove operation
+    expect(logPolicy.ops.remove).toBeUndefined();
+    // Runtime: the frozen ops object holds `append` and nothing else.
+    expect(Object.keys(logPolicy.ops)).toEqual(['append']);
+    expect(Object.isFrozen(logPolicy.ops)).toBe(true);
+    expect(Object.isFrozen(logPolicy)).toBe(true);
+  });
 });
