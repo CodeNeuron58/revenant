@@ -99,7 +99,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Property 13: lww is deterministic for concurrent writes and respects observed order**
     - **Validates: Requirements 3.11**
 
-  - [ ]* 4.7 Write property test for sets
+  - [x]* 4.7 Write property test for sets
     - **Property 9: Set matches an add-wins observed-remove model**
     - **Validates: Requirements 3.5, 3.6**
 

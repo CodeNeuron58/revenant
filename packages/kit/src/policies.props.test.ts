@@ -7,11 +7,28 @@
 // gets its own `describe` block below the shared helpers.
 
 import fc from 'fast-check';
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
 import { describe, expect, it } from 'vitest';
 import { createReplicas } from '../test/replicas';
-import { f, type CounterSpec, type JsonValue, type LwwSpec, type MaxSpec, type MaxValue } from './define-doc';
-import { compareMax, counterPolicy, lwwPolicy, maxPolicy, type FieldTarget, type MapEntry } from './policies';
+import {
+  f,
+  type CounterSpec,
+  type JsonValue,
+  type LwwSpec,
+  type MaxSpec,
+  type MaxValue,
+  type SetMember,
+  type SetSpec,
+} from './define-doc';
+import {
+  compareMax,
+  counterPolicy,
+  lwwPolicy,
+  maxPolicy,
+  setPolicy,
+  type FieldTarget,
+  type MapEntry,
+} from './policies';
 
 // ---------------------------------------------------------------------------
 // Shared schedule model
@@ -635,5 +652,292 @@ describe('Property 13: lww is deterministic for concurrent writes and respects o
   it('a set made after observing another write overrides it on every replica', () => {
     // **Validates: Requirements 3.11**
     fc.assert(fc.property(observedScenarioArb, checkObservedScenario), { seed: 0x2026_104b, numRuns: 200 });
+  }, 120_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 9
+//
+// The set Field `tags` lives in the root type `rv:f:tags`. Members are drawn
+// from a pool of 1 to 4 values, so adds and removes of one member collide
+// often. The number pool often holds both 0 and -0, which must be one member.
+//
+// Model. Every add A of member m is an event; a remove R of m "observed" A
+// iff A was integrated on R's replica when R ran. The expected set is
+// { m | some add of m was observed by no remove of m }.
+//
+// Which adds a replica has integrated is read from its Yjs state vector, not
+// from the closure rule used for Property 13. That rule is only a lower bound
+// (it waits for every write the writer had seen), which is enough for lww but
+// not here: an add the closure model calls unintegrated may really be
+// integrated, and a remove then really observes it. The state vector is exact:
+// Yjs integrates each client's structs as a gap-free clock prefix and counts
+// only integrated structs (pending ones are held aside). An add is one struct
+// at clock `clockOf(doc, client)` taken just before it, so A is integrated on
+// replica i iff `clockOf(docs[i], A.client) > A.clock`. This reads no tags
+// and no set state, so the model stays independent of `setPolicy`.
+//
+// Why the model is the merged value for this layout: an add writes a fresh
+// tag key, so the add item is the first item under that key. A remove writes
+// `on: false` only over tags it observed on, so every remove item for a tag
+// has the add item as its origin and sits to its right; concurrent removes of
+// one tag all write `on: false`, so whichever Yjs keeps, the tag reads off.
+// Once every update is delivered, every struct is integrated, so a tag is off
+// iff some remove observed its add. A remove that skips an already-off tag
+// still observed that add, and an earlier remove did turn it off, so marking
+// it observed gives the same set.
+//
+// Intermediate bounds that hold at every step, before the heal:
+// - a member is present on replica i only if some add of it is integrated there;
+// - if an add integrated on i was observed by no remove so far, no remove item
+//   for its tag exists anywhere, so its member is present on i.
+
+/** How many of `client`'s structs `doc` has integrated (its state-vector entry; 0 when unknown). */
+const clockOf = (doc: Y.Doc, client: number): number => Y.getState(doc.store, client);
+
+const normMember = (m: SetMember): SetMember => (Object.is(m, -0) ? 0 : m);
+const sortMembers = (ms: Iterable<SetMember>): SetMember[] => [...ms].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+interface SetOpStep {
+  readonly kind: 'add' | 'remove';
+  readonly at: number;
+  /** Index into the scenario's member pool. */
+  readonly member: number;
+}
+
+interface SetScenario {
+  readonly replicas: number;
+  readonly pool: readonly SetMember[];
+  readonly steps: ReadonlyArray<SetOpStep | DeliverStep>;
+  readonly final: readonly FinalPlan[];
+}
+
+const stringPoolArb: fc.Arbitrary<readonly SetMember[]> = fc.uniqueArray(fc.string({ maxLength: 3 }), {
+  minLength: 1,
+  maxLength: 4,
+});
+
+const numberMemberArb: fc.Arbitrary<number> = fc.oneof(
+  { weight: 3, arbitrary: fc.integer({ min: -5, max: 5 }) },
+  { weight: 2, arbitrary: fc.constantFrom(0, -0) },
+  { weight: 1, arbitrary: fc.double({ noNaN: true, noDefaultInfinity: true }) },
+);
+
+/** Pools of distinct numbers (`SameValue`, so 0 and -0 may both appear); half of them hold both zeros. */
+const numberPoolArb: fc.Arbitrary<readonly SetMember[]> = fc.oneof(
+  fc.uniqueArray(numberMemberArb, { minLength: 1, maxLength: 4, comparator: 'SameValue' }),
+  fc
+    .uniqueArray(numberMemberArb, { maxLength: 2, comparator: 'SameValue' })
+    .map((xs) => [0, -0, ...xs.filter((x) => x !== 0)]),
+);
+
+const setScenarioArb = (poolArb: fc.Arbitrary<readonly SetMember[]>): fc.Arbitrary<SetScenario> =>
+  fc.integer({ min: 2, max: 5 }).chain((replicas) =>
+    poolArb.chain((pool) =>
+      fc.record({
+        replicas: fc.constant(replicas),
+        pool: fc.constant(pool),
+        steps: fc.array(
+          fc.oneof(
+            {
+              weight: 3,
+              arbitrary: fc.record({
+                kind: fc.constantFrom('add' as const, 'remove' as const),
+                at: fc.integer({ min: 0, max: replicas - 1 }),
+                member: fc.integer({ min: 0, max: pool.length - 1 }),
+              }),
+            },
+            { weight: 2, arbitrary: deliverStepArb(replicas) },
+          ),
+          // Longer schedules than the default size, so removes often find
+          // their member present and meet concurrent adds.
+          { maxLength: MAX_STEPS, size: 'medium' },
+        ),
+        final: fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas }),
+      }),
+    ),
+  );
+
+/** Counts across runs, so the test can show the interesting cases were generated. */
+interface SetCoverage {
+  /** Adds concurrent with a remove of the same member that no remove observed. */
+  concurrentAddWins: number;
+  /** Removes that turned at least one tag off. */
+  effectiveRemoves: number;
+}
+
+function checkSetScenario(
+  memberType: 'string' | 'number',
+  { replicas, pool, steps, final }: SetScenario,
+  coverage: SetCoverage,
+): void {
+  const spec: SetSpec = memberType === 'string' ? f.set('string') : f.set('number');
+  const slotOf = (doc: Y.Doc): Y.Map<unknown> => doc.getMap('rv:f:tags');
+  const target = (doc: Y.Doc): FieldTarget<SetSpec> => ({ field: 'tags', spec, slot: slotOf(doc) });
+  const members = [...new Set(pool.map(normMember))];
+  const r = createReplicas(replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    const clientOf = (i: number): number => docAt(i).clientID;
+
+    interface AddEvent {
+      readonly seq: number;
+      readonly by: number;
+      readonly client: number;
+      readonly clock: number;
+      readonly m: SetMember;
+      /** Removes (indexes into `removes`) that observed this add. */
+      readonly observedBy: number[];
+      /** Removes this add's replica had fully integrated when it ran. */
+      readonly sawRemoves: ReadonlySet<number>;
+    }
+    interface RemoveEvent {
+      readonly by: number;
+      readonly client: number;
+      /** The remover's own clock after the remove; integrating up to here means integrating it. */
+      readonly end: number;
+      readonly m: SetMember;
+      /** Adds (indexes into `adds`) integrated on the remover's replica when it ran. */
+      readonly observed: readonly number[];
+    }
+    const adds: AddEvent[] = [];
+    const removes: RemoveEvent[] = [];
+    const received: Array<Set<number>> = range(replicas).map(() => new Set());
+
+    const integrated = (i: number, a: AddEvent): boolean => clockOf(docAt(i), a.client) > a.clock;
+
+    /** The replica's merged set, checked for shape: typed, no -0, ascending, each member once. */
+    const read = (i: number, when: string): SetMember[] => {
+      const res = setPolicy.read(slotOf(docAt(i)), spec);
+      if (!res.ok) throw new Error(`${when}, replica ${i}: set field read as malformed`);
+      const arr = [...res.value];
+      for (const v of arr) {
+        expect(typeof v, `${when}, replica ${i}: member type`).toBe(memberType);
+        expect(Object.is(v, -0), `${when}, replica ${i}: -0 stored as its own member`).toBe(false);
+      }
+      expect(new Set(arr.map(normMember)).size, `${when}, replica ${i}: a member appears twice`).toBe(arr.length);
+      expect(arr, `${when}, replica ${i}: not in ascending order`).toEqual(sortMembers(arr));
+      return arr;
+    };
+
+    const checkAll = (when: string): void => {
+      for (const i of range(replicas)) {
+        const present = new Set(read(i, when));
+        for (const v of present) expect(members.includes(v), `${when}, replica ${i}: ${String(v)} never added`).toBe(true);
+        for (const m of members) {
+          const integ = adds.filter((a) => a.m === m && integrated(i, a));
+          for (const a of integ) {
+            expect((received[i] as Set<number>).has(a.seq), `${when}, replica ${i}: add ${a.seq} integrated unreceived`).toBe(true);
+          }
+          if (present.has(m)) {
+            expect(integ.length, `${when}, replica ${i}: ${String(m)} present with no integrated add`).toBeGreaterThan(0);
+          }
+          if (integ.some((a) => a.observedBy.length === 0)) {
+            expect(present.has(m), `${when}, replica ${i}: ${String(m)} has an unremoved add but is absent`).toBe(true);
+          }
+        }
+      }
+    };
+
+    for (const [k, step] of steps.entries()) {
+      const when = `step ${k}`;
+      if (step.kind === 'deliver') {
+        const seqs = picked(step, r.log.length);
+        for (const to of step.to) {
+          r.deliver(to, seqs);
+          for (const s of seqs) (received[to] as Set<number>).add(s);
+        }
+      } else {
+        const doc = docAt(step.at);
+        const client = clientOf(step.at);
+        const member = pool[step.member] as SetMember;
+        const m = normMember(member);
+        const before = r.log.length;
+        if (step.kind === 'add') {
+          const clock = clockOf(doc, client);
+          const sawRemoves = new Set(
+            removes.flatMap((rm, ri) => (clockOf(doc, rm.client) >= rm.end ? [ri] : [])),
+          );
+          setPolicy.ops.add(target(doc), r.ctx(step.at), member);
+          expect(r.log.length - before, `${when}: add records exactly one update`).toBe(1);
+          expect(clockOf(doc, client), `${when}: add is one struct`).toBe(clock + 1);
+          adds.push({ seq: before, by: step.at, client, clock, m, observedBy: [], sawRemoves });
+          (received[step.at] as Set<number>).add(before);
+          expect(read(step.at, when).includes(m), `${when}: added member is present on its replica`).toBe(true);
+        } else {
+          const wasPresent = read(step.at, when).includes(m);
+          const observed = adds.flatMap((a, ai) => (a.m === m && integrated(step.at, a) ? [ai] : []));
+          setPolicy.ops.remove(target(doc), r.ctx(step.at), member);
+          const wrote = r.log.length - before;
+          expect(wrote, `${when}: remove of a ${wasPresent ? 'present' : 'absent'} member`).toBe(wasPresent ? 1 : 0);
+          if (wrote === 1) {
+            (received[step.at] as Set<number>).add(before);
+            coverage.effectiveRemoves++;
+          }
+          const ri = removes.length;
+          removes.push({ by: step.at, client, end: clockOf(doc, client), m, observed });
+          for (const ai of observed) (adds[ai] as AddEvent).observedBy.push(ri);
+          expect(read(step.at, when).includes(m), `${when}: removed member is absent on its replica`).toBe(false);
+        }
+      }
+      checkAll(when);
+    }
+
+    // Heal: every replica receives the whole log in its own order, with duplicates.
+    for (const i of range(replicas)) {
+      const order = finalOrder(r.log.length, final[i] as FinalPlan);
+      r.deliver(i, order);
+      for (const s of order) (received[i] as Set<number>).add(s);
+    }
+
+    // Every struct is integrated everywhere, so the state vectors agree.
+    const sv0 = Y.encodeStateVector(docAt(0));
+    for (const i of range(replicas)) expect(Y.encodeStateVector(docAt(i)), `final, replica ${i} state vector`).toEqual(sv0);
+    checkAll('final');
+
+    const expected = sortMembers(new Set(adds.filter((a) => a.observedBy.length === 0).map((a) => a.m)));
+    const finals = range(replicas).map((i) => read(i, 'final'));
+    for (const [i, v] of finals.entries()) {
+      expect(v, `final, replica ${i} vs add-wins observed-remove model`).toEqual(expected);
+    }
+
+    // Add wins: an add concurrent with a remove of its member (neither observed
+    // the other) that no remove observed leaves the member on every replica.
+    for (const [ai, a] of adds.entries()) {
+      if (a.observedBy.length > 0) continue;
+      const concurrent = removes.some((rm, ri) => rm.m === a.m && !rm.observed.includes(ai) && !a.sawRemoves.has(ri));
+      if (!concurrent) continue;
+      coverage.concurrentAddWins++;
+      for (const [i, v] of finals.entries()) {
+        expect(v.includes(a.m), `final, replica ${i}: concurrent add of ${String(a.m)} lost to a remove`).toBe(true);
+      }
+    }
+  } finally {
+    r.destroy();
+  }
+}
+
+// Feature: kit-local-first-sync, Property 9: Set matches an add-wins observed-remove model
+describe('Property 9: Set matches an add-wins observed-remove model', () => {
+  it('a string set ends equal to the add-wins observed-remove model on every replica', () => {
+    // **Validates: Requirements 3.5, 3.6**
+    const coverage: SetCoverage = { concurrentAddWins: 0, effectiveRemoves: 0 };
+    fc.assert(
+      fc.property(setScenarioArb(stringPoolArb), (s) => checkSetScenario('string', s, coverage)),
+      { seed: 0x2026_104c, numRuns: 200 },
+    );
+    expect(coverage.concurrentAddWins, 'too few concurrent add and remove pairs generated').toBeGreaterThanOrEqual(100);
+    expect(coverage.effectiveRemoves, 'too few removes took effect').toBeGreaterThanOrEqual(100);
+  }, 120_000);
+
+  it('a number set ends equal to the model on every replica, with 0 and -0 as one member', () => {
+    // **Validates: Requirements 3.5, 3.6**
+    const coverage: SetCoverage = { concurrentAddWins: 0, effectiveRemoves: 0 };
+    fc.assert(
+      fc.property(setScenarioArb(numberPoolArb), (s) => checkSetScenario('number', s, coverage)),
+      { seed: 0x2026_104d, numRuns: 200 },
+    );
+    expect(coverage.concurrentAddWins, 'too few concurrent add and remove pairs generated').toBeGreaterThanOrEqual(100);
+    expect(coverage.effectiveRemoves, 'too few removes took effect').toBeGreaterThanOrEqual(100);
   }, 120_000);
 });
