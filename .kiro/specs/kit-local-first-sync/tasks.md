@@ -85,7 +85,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `winner()` is the minimum valid claim; `conflict()` is non-null only with two or more valid claims and lists every claim sorted by `compareClaims`; invalid entries are ignored; claims are never deleted
     - _Requirements: 3.9, 3.10, 3.12, 3.14, 3.15_
 
-  - [ ]* 4.4 Write property test for counters
+  - [x]* 4.4 Write property test for counters
     - **Property 7: Counters sum every increment exactly once**
     - **Validates: Requirements 3.2**
     - `src/policies.props.test.ts`, fixed seed, `numRuns >= 100`, uses `test/replicas.ts`
