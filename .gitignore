@@ -150,3 +150,7 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+# Build output and Playwright artifacts
+dist/
+test-results/
+playwright-report/
