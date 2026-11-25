@@ -47,12 +47,21 @@
 //   with path `<collection>/<id>`.
 // - A merged counter total outside ±(2^53 − 1) reads as the nearest bound
 //   (the policy clamps) and reports `counter-overflow`.
-// - "Once per path and change": every transaction that changed the document
-//   starts a new change generation. An event fires at most once per
-//   (kind, path, generation), so repeated reads of the same state stay quiet,
-//   and it fires again on a later change while the path is still invalid.
+// - Report once per path: a path reports when it becomes invalid, then stays
+//   quiet until a later read of that path is valid again. Repeated reads,
+//   edits to other fields, and later changes that leave the path malformed
+//   raise nothing more; the App already knows that path is bad. The same rule
+//   applies to `counter-overflow` and to a malformed record entry.
 //   After a changed transaction the engine builds one snapshot when anyone
-//   subscribes or listens to `onError`, so each change is checked once.
+//   subscribes or listens to `onError`, so a path that turns bad is reported
+//   even when nobody reads it.
+// - Edits on malformed data are skipped, never repaired: when the target
+//   Field's stored data is malformed (or its record entry is not a Y.Map),
+//   the edit writes nothing, opens no transaction, does not throw, and emits
+//   `invalid-remote-data`; `claim()` returns `{ ok: false, reason:
+//   'invalid-data' }`. Overwriting the stored container would merge to the
+//   other Replicas and could wipe a newer schema's data. A bad argument still
+//   throws: arguments are checked before the stored data.
 
 import * as Y from 'yjs';
 import type {
@@ -71,6 +80,7 @@ import {
   claimPolicy,
   COUNTER_LIMIT,
   counterPolicy,
+  checkOpArgs,
   counterTotal,
   logPolicy,
   lwwPolicy,
@@ -325,10 +335,8 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   private readonly errorListeners = new Set<(event: KitErrorEvent) => void>();
   /** Last valid value read per path, for showing in place of malformed data. In memory only. */
   private readonly lastValid = new Map<string, unknown>();
-  /** `<kind> <path>` → the change generation in which that event last fired. */
-  private readonly reported = new Map<string, number>();
-  /** Incremented by every transaction that changed the document. */
-  private generation = 0;
+  /** `<kind> <path>` of every path reported and not read as valid since. */
+  private readonly reported = new Set<string>();
   private readonly now: () => number;
   private readonly uuid: () => string;
 
@@ -367,7 +375,6 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
 
     ydoc.on('afterTransaction', (tr: Y.Transaction) => {
       if (!changedDoc(tr)) return;
-      this.generation++;
       if (this.subscribers.size === 0 && this.errorListeners.size === 0) return;
       // Building the snapshot validates every slot, so `onError` hears about
       // malformed data in this change even when nobody subscribes.
@@ -394,13 +401,24 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
    * Throws `UnknownFieldError(path)` for an undeclared root key, an unknown
    * collection, a record id this Replica does not hold, or an undeclared
    * record field, and `PolicyOperationError` for an op the field's policy
-   * lacks, all before any transaction.
+   * lacks, all before any transaction. A bad argument throws next.
+   * When the Field's stored data is malformed, the edit is skipped: nothing is
+   * written, `invalid-remote-data` is emitted, and nothing throws.
    * Returns the `ClaimResult` of a `claim` op and `undefined` otherwise.
    */
   write(path: string, op: string, ...args: unknown[]): ClaimResult | undefined {
-    const field = this.resolve(path);
-    const fn = typeof op === 'string' && Object.hasOwn(field.policy.ops, op) ? field.policy.ops[op] : undefined;
-    if (fn === undefined) throw new PolicyOperationError(field.path, field.policy.name, String(op));
+    const resolved = this.resolveForWrite(path);
+    if (resolved.kind === 'malformed-record') {
+      // The record entry is not a Y.Map: the op and its arguments are still
+      // checked against the declaration, then the edit is skipped.
+      this.opOf(resolved.spec, op, resolved.fieldPath);
+      checkOpArgs(resolved.spec, resolved.fieldPath, op, args);
+      return this.skipEdit(resolved.recordPath, resolved.spec);
+    }
+    const field = resolved.field;
+    const fn = this.opOf(field.spec, op, field.path);
+    checkOpArgs(field.spec, field.path, op, args);
+    if (!field.policy.read(field.readSlot(), field.spec, field.path).ok) return this.skipEdit(field.path, field.spec);
     const target: FieldTarget<FieldSpec> = { field: field.path, spec: field.spec, slot: field.opSlot };
     return fn(target, this.ctx(), ...args) as ClaimResult | undefined;
   }
@@ -503,8 +521,9 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
    * Calls `cb` with each `KitErrorEvent` this engine reports: malformed
    * remote data (`invalid-remote-data`) and merged counter totals outside the
    * safe range (`counter-overflow`). Errors are reported, never thrown to the
-   * App. An event fires at most once per path and document change. Returns an
-   * unsubscribe function.
+   * App. A path reports once when it becomes bad, and again only after a
+   * valid read of it; an edit skipped on malformed data always reports.
+   * Returns an unsubscribe function.
    */
   onError(cb: (event: KitErrorEvent) => void): () => void {
     this.errorListeners.add(cb);
@@ -566,6 +585,51 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     throw new UnknownFieldError(path);
   }
 
+  /**
+   * Like `resolve`, but a record id whose entry exists and is not a `Y.Map`
+   * resolves to `malformed-record` instead of throwing, so the edit can be
+   * skipped rather than reported to the App as an unknown field.
+   */
+  private resolveForWrite(
+    path: string,
+  ):
+    | { readonly kind: 'field'; readonly field: ResolvedField }
+    | { readonly kind: 'malformed-record'; readonly recordPath: string; readonly fieldPath: string; readonly spec: FieldSpec } {
+    if (typeof path === 'string') {
+      const parts = path.split('/');
+      if (parts.length === 3) {
+        const [cname = '', id = '', name = ''] = parts;
+        const c = this.collections.get(cname);
+        const spec = c?.fields.get(name);
+        if (c !== undefined && spec !== undefined && id !== '' && c.map.has(id) && this.recordMap(c, id) === undefined) {
+          return { kind: 'malformed-record', recordPath: `${c.name}/${id}`, fieldPath: path, spec };
+        }
+      }
+    }
+    return { kind: 'field', field: this.resolve(path) };
+  }
+
+  /** The policy op named `op`, or `PolicyOperationError` when the Field's policy has none. */
+  private opOf(spec: FieldSpec, op: string, path: string): DynOp {
+    const policy = POLICIES[spec.policy];
+    const fn = typeof op === 'string' && Object.hasOwn(policy.ops, op) ? policy.ops[op] : undefined;
+    if (fn === undefined) throw new PolicyOperationError(path, policy.name, String(op));
+    return fn;
+  }
+
+  /**
+   * Skips an edit on malformed stored data: writes nothing and emits
+   * `invalid-remote-data` for `path`. A skipped edit always emits, because it
+   * tells the caller this edit did not happen. It also marks the path as
+   * reported, so a later read stays quiet; it is not a valid read, so it never
+   * clears that mark.
+   */
+  private skipEdit(path: string, spec: FieldSpec): ClaimResult | undefined {
+    this.reported.add(`invalid-remote-data ${path}`);
+    this.emit({ kind: 'invalid-remote-data', path });
+    return spec.policy === 'claim' ? Object.freeze({ ok: false, reason: 'invalid-data' }) : undefined;
+  }
+
   /** The record map stored under `id`, or `undefined` when there is none. */
   private recordMap(c: CollectionInfo, id: string): Y.Map<unknown> | undefined {
     if (typeof id !== 'string' || id === '') return undefined;
@@ -584,8 +648,12 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   private recordIds(c: CollectionInfo): string[] {
     const ids: string[] = [];
     for (const [id, record] of c.map.entries()) {
-      if (record instanceof Y.Map) ids.push(id);
-      else this.report('invalid-remote-data', `${c.name}/${id}`);
+      if (record instanceof Y.Map) {
+        ids.push(id);
+        this.reported.delete(`invalid-remote-data ${c.name}/${id}`);
+      } else {
+        this.report('invalid-remote-data', `${c.name}/${id}`);
+      }
     }
     return ids.sort();
   }
@@ -599,8 +667,8 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
         return { path, spec, policy, opSlot: { parent: record, key: name }, readSlot: () => record.get(name) };
       case 'text': {
         const container = record.get(name);
-        // A malformed container gives a slot without a Y.Text, which the text
-        // ops reject with a TypeError before any transaction.
+        // A malformed container reads as `{ ok: false }`, so `write` skips the
+        // edit before the op ever sees this placeholder slot.
         const opSlot = recordTextSlot(container) ?? { text: null, rev: { parent: record, key: 'rev' } };
         return { path, spec, policy, opSlot, readSlot: () => container };
       }
@@ -701,16 +769,23 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   }
 
   /**
-   * Emits `{ kind, path }` to every `onError` listener, at most once per
-   * (kind, path) in each change generation. A throwing listener must not
-   * break the read or a Yjs transaction, so its error is rethrown from a
-   * microtask, as for subscribers.
+   * Emits `{ kind, path }` when the path becomes bad: once, then not again
+   * until a read of that path is valid (which deletes the mark).
    */
   private report(kind: 'invalid-remote-data' | 'counter-overflow', path: string): void {
     const key = `${kind} ${path}`;
-    if (this.reported.get(key) === this.generation) return;
-    this.reported.set(key, this.generation);
-    const event: KitErrorEvent = Object.freeze({ kind, path });
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
+    this.emit({ kind, path });
+  }
+
+  /**
+   * Sends one event to every `onError` listener. A throwing listener must not
+   * break the read, the write or a Yjs transaction, so its error is rethrown
+   * from a microtask, as for subscribers.
+   */
+  private emit(e: { readonly kind: 'invalid-remote-data' | 'counter-overflow'; readonly path: string }): void {
+    const event: KitErrorEvent = Object.freeze({ kind: e.kind, path: e.path });
     for (const cb of [...this.errorListeners]) {
       try {
         cb(event);

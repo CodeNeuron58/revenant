@@ -319,6 +319,7 @@ interface ConflictRecord { field: string; winner: Claimant; claimants: Claimant[
 type ClaimResult =
   | { ok: true; claimant: Claimant }
   | { ok: false; reason: 'already-claimed'; winner: Claimant }
+  | { ok: false; reason: 'invalid-data' }                              // the claim Field's stored data is malformed; nothing written
 ```
 
 - `ConflictRecord.field` is the field's path: the bare name for a root field (`courier`) and the write path for a record field (`items/<id>/courier`, the same path format `write` uses). The engine passes the same path as the third argument of `policy.read(slot, spec, field)`. Only `claim` uses it, to fill `ConflictRecord.field`; the other policies ignore it.
@@ -642,7 +643,9 @@ For any seed, Replica count from 2 to 8 and operation count from 1 to 500, two r
 | Operation not in the field's policy | `PolicyOperationError` (synchronous) | No transaction (Req 2.3) |
 | Bad counter increment | `CounterRangeError` (synchronous) | Value and Unsent_Count unchanged (Req 3.13) |
 | Merged counter total outside the safe range from concurrent increments | `KitErrorEvent counter-overflow`. The read clamps to the bound. | No throw. Generators keep totals in range, so this is an edge case only. |
-| Malformed remote slot or undeclared remote key | `KitErrorEvent invalid-remote-data` | Last valid value shown (Req 2.5, 2.6) |
+| Malformed stored data in a declared Field (or a record entry that is not a `Y.Map`) | `KitErrorEvent invalid-remote-data`, once when the path becomes invalid and again only after a valid read of it | Last valid value shown, or the default (Req 2.6) |
+| Undeclared remote key (Relayed_Data) | No event | Hidden from the App, kept in the Replica and relayed unchanged (Req 2.5, 2.7) |
+| Edit on a Field whose stored data is malformed | `KitErrorEvent invalid-remote-data` on every skipped edit; `claim()` returns `{ ok: false, reason: 'invalid-data' }` | Nothing written, no throw; the container is never repaired, so a newer schema's data survives. A bad argument still throws. |
 | Undecodable or unappliable server message | `KitErrorEvent rejected-remote-update` | Message dropped, values unchanged (Req 5.10) |
 | Invalid bytes to the Update_Channel | `InvalidUpdateError` / `InvalidStateSummaryError` thrown | Nothing changes (Req 8.7, 8.9) |
 | IndexedDB unavailable, or load fails or times out | `storageFailure: { kind: 'unavailable' \| 'load' }` | Ready with defaults, editing in memory (Req 4.9) |

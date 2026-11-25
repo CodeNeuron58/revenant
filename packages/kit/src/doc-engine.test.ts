@@ -468,7 +468,7 @@ function remoteRecord(doc: Y.Doc, id: string): Y.Map<unknown> {
 }
 
 describe('DocEngine read validation and Relayed_Data', () => {
-  it('a malformed root slot shows the last valid value, reported once per change', () => {
+  it('a malformed root slot shows the last valid value and reports once until a valid read', () => {
     const { engine, snapshots } = setup();
     const events: KitErrorEvent[] = [];
     const off = engine.onError((e) => events.push(e));
@@ -479,25 +479,71 @@ describe('DocEngine read validation and Relayed_Data', () => {
     expect(snapshots.at(-1)?.title).toBe('Camp 7');
     expect(events).toEqual([{ kind: 'invalid-remote-data', path: 'title' }]);
 
-    // Reading the same state again reports nothing more.
+    // Repeated reads, an edit to another field, and a later change that
+    // leaves the slot malformed all stay quiet.
     engine.values();
     engine.values();
+    engine.fields.headcount.increment(1);
+    remoteEdit(engine, (d) => d.getMap('rv:root').set('title', notJson()));
+    expect(engine.values().title).toBe('Camp 7');
     expect(events).toHaveLength(1);
 
-    // A later change while the slot is still malformed reports it once more.
-    engine.fields.headcount.increment(1);
-    expect(events).toHaveLength(2);
-
-    // A valid write clears it and normal reads resume.
-    engine.fields.title.set('Camp 8');
+    // A valid remote value is read as valid, which clears the mark.
+    remoteEdit(engine, (d) => d.getMap('rv:root').set('title', 'Camp 8'));
     expect(engine.values().title).toBe('Camp 8');
-    engine.fields.headcount.increment(1);
-    expect(events).toHaveLength(2);
-    expect(engine.ydoc.getMap('rv:root').get('title')).toBe('Camp 8');
+    expect(events).toHaveLength(1);
+
+    // Becoming malformed again after that valid read reports again.
+    remoteEdit(engine, (d) => d.getMap('rv:root').set('title', notJson()));
+    expect(engine.values().title).toBe('Camp 8');
+    expect(events).toEqual([
+      { kind: 'invalid-remote-data', path: 'title' },
+      { kind: 'invalid-remote-data', path: 'title' },
+    ]);
 
     off();
+    remoteEdit(engine, (d) => d.getMap('rv:root').set('title', 'Camp 9'));
     remoteEdit(engine, (d) => d.getMap('rv:root').set('title', notJson()));
     expect(events).toHaveLength(2);
+  });
+
+  it('an edit on a malformed root field is skipped: nothing written, reported, no throw', () => {
+    const { engine, updates } = setup();
+    engine.fields.title.set('Camp 7');
+    engine.fields.headcount.increment(2);
+    remoteEdit(engine, (d) => {
+      d.getMap('rv:root').set('title', notJson());
+      d.getMap('rv:f:headcount').set('someone', 'nope');
+    });
+    const events: KitErrorEvent[] = [];
+    engine.onError((e) => events.push(e));
+    let transactions = 0;
+    engine.ydoc.on('beforeTransaction', () => transactions++);
+    const before = updates.length;
+    const stored = engine.ydoc.getMap('rv:root').get('title');
+
+    // lww set no longer overwrites the malformed value.
+    expect(() => engine.fields.title.set('Camp 8')).not.toThrow();
+    expect(() => engine.write('headcount', 'increment', 1)).not.toThrow();
+    expect(engine.write('headcount', 'increment', 1)).toBeUndefined();
+
+    expect(transactions).toBe(0);
+    expect(updates).toHaveLength(before);
+    expect(engine.ydoc.getMap('rv:root').get('title')).toBe(stored);
+    expect(engine.values()).toMatchObject({ title: 'Camp 7', headcount: 2 });
+    // Every skipped edit reports; the read afterwards stays quiet.
+    expect(events).toEqual([
+      { kind: 'invalid-remote-data', path: 'title' },
+      { kind: 'invalid-remote-data', path: 'headcount' },
+      { kind: 'invalid-remote-data', path: 'headcount' },
+    ]);
+
+    // A bad argument still throws on a malformed field, before anything else.
+    expect(() => engine.fields.headcount.increment(0.5)).toThrow(CounterRangeError);
+    expect(() => engine.write('title', 'set', Number.NaN)).toThrow(TypeError);
+    expect(() => engine.write('headcount', 'set', 1)).toThrow(PolicyOperationError);
+    expect(transactions).toBe(0);
+    expect(events).toHaveLength(3);
   });
 
   it('a slot that was never valid reads as the default', () => {
@@ -530,12 +576,50 @@ describe('DocEngine read validation and Relayed_Data', () => {
     engine.values();
     expect(events).toHaveLength(2);
 
-    rec.fields.label.set('Rice');
-    expect(engine.values().items[rec.id]).toMatchObject({ label: 'Rice', quantity: 3 });
-    expect(events.slice(2)).toEqual([{ kind: 'invalid-remote-data', path: path('quantity') }]);
+    // Edits on the malformed record fields are skipped and reported each time.
+    remoteEdit(engine, (d) => remoteRecord(d, rec.id).set('courier', 'not a map'));
+    expect(events).toHaveLength(3);
+    let transactions = 0;
+    engine.ydoc.on('beforeTransaction', () => transactions++);
+    expect(() => rec.fields.label.set('Rice')).not.toThrow();
+    expect(() => rec.fields.quantity.increment(1)).not.toThrow();
+    expect(rec.fields.courier.claim()).toEqual({ ok: false, reason: 'invalid-data' });
+    expect(transactions).toBe(0);
+    expect(engine.values().items[rec.id]).toMatchObject({ label: 'Water', quantity: 3 });
+    expect(events.slice(3)).toEqual([
+      { kind: 'invalid-remote-data', path: path('label') },
+      { kind: 'invalid-remote-data', path: path('quantity') },
+      { kind: 'invalid-remote-data', path: path('courier') },
+    ]);
 
-    // Current write behaviour: an op on a malformed container throws before any transaction.
-    expect(() => rec.fields.quantity.increment(1)).toThrow(TypeError);
+    // A bad argument still throws.
+    expect(() => rec.fields.quantity.increment(0.5)).toThrow(CounterRangeError);
+    expect(transactions).toBe(0);
+  });
+
+  it('an edit on a record entry that is not a Y.Map is skipped and reported, not thrown', () => {
+    const { engine, updates } = setup();
+    const events: KitErrorEvent[] = [];
+    engine.onError((e) => events.push(e));
+    remoteEdit(engine, (d) => d.getMap('rv:c:items').set('bogus', 5));
+    engine.values();
+    expect(events).toEqual([{ kind: 'invalid-remote-data', path: 'items/bogus' }]);
+    const before = updates.length;
+
+    expect(engine.write('items/bogus/quantity', 'increment', 1)).toBeUndefined();
+    expect(engine.write('items/bogus/courier', 'claim')).toEqual({ ok: false, reason: 'invalid-data' });
+    expect(updates).toHaveLength(before);
+    expect(engine.ydoc.getMap('rv:c:items').get('bogus')).toBe(5);
+    expect(events.slice(1)).toEqual([
+      { kind: 'invalid-remote-data', path: 'items/bogus' },
+      { kind: 'invalid-remote-data', path: 'items/bogus' },
+    ]);
+
+    // The declaration is still checked: a bad argument, an unknown op or an unknown field throws.
+    expect(() => engine.write('items/bogus/quantity', 'increment', 0.5)).toThrow(CounterRangeError);
+    expect(() => engine.write('items/bogus/quantity', 'set', 1)).toThrow(PolicyOperationError);
+    expect(() => engine.write('items/bogus/nope', 'set', 1)).toThrow(UnknownFieldError);
+    expect(() => engine.write('items/missing/quantity', 'increment', 1)).toThrow(UnknownFieldError);
   });
 
   it('a record entry that is not a Y.Map is skipped, reported and kept in the Replica', () => {
@@ -616,8 +700,8 @@ describe('DocEngine read validation and Relayed_Data', () => {
       expect(rethrown[0]).toThrow('listener bug');
 
       const before = updates.length;
-      engine.fields.title.set('Fixed');
-      expect(engine.values().title).toBe('Fixed');
+      engine.fields.headcount.increment(4);
+      expect(engine.values().headcount).toBe(4);
       expect(updates).toHaveLength(before + 1);
     } finally {
       vi.unstubAllGlobals();

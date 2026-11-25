@@ -12,6 +12,7 @@ import * as Y from 'yjs';
 import type {
   ClaimSpec,
   CounterSpec,
+  FieldSpec,
   JsonValue,
   LogSpec,
   LwwSpec,
@@ -664,9 +665,14 @@ export interface ConflictRecord {
   readonly claimants: readonly Claimant[];
 }
 
+/**
+ * `invalid-data`: the Field's stored data is malformed, so the engine skipped
+ * the claim and wrote nothing (design.md, error table). It carries no winner.
+ */
 export type ClaimResult =
   | { readonly ok: true; readonly claimant: Claimant }
-  | { readonly ok: false; readonly reason: 'already-claimed'; readonly winner: Claimant };
+  | { readonly ok: false; readonly reason: 'already-claimed'; readonly winner: Claimant }
+  | { readonly ok: false; readonly reason: 'invalid-data' };
 
 /** The read value of a `claim` Field. */
 export interface ClaimValue {
@@ -737,3 +743,54 @@ export const claimPolicy: Policy<ClaimSpec, ClaimValue, ClaimOps, never> = Objec
     },
   }),
 });
+
+// ---------------------------------------------------------------------------
+// Argument pre-check for the engine.
+
+function naturalCheck(field: string, name: string, v: unknown): void {
+  if (!Number.isSafeInteger(v) || (v as number) < 0) {
+    throw new RangeError(`Field '${field}': ${name} must be a non-negative integer, got ${String(v)}`);
+  }
+}
+
+/**
+ * Runs the argument checks of `op` that do not depend on stored data, and
+ * throws exactly what the op would throw for a bad argument. The engine calls
+ * this before it checks the Field's stored data, so a bad argument (such as
+ * `increment(0.5)`) still throws when the Field is malformed and the edit is
+ * skipped. Checks against stored data (a text position against the current
+ * length, a counter total against the safe range) stay in the op, which also
+ * repeats these checks for direct callers.
+ */
+export function checkOpArgs(spec: FieldSpec, field: string, op: string, args: readonly unknown[]): void {
+  switch (spec.policy) {
+    case 'lww':
+      lwwCheck(field, spec, args[0]);
+      return;
+    case 'counter':
+      if (!Number.isSafeInteger(args[0])) throw new CounterRangeError(field);
+      return;
+    case 'max':
+      maxCheck(field, spec, args[0]);
+      return;
+    case 'set':
+      memberCheck(field, spec, args[0]);
+      return;
+    case 'text':
+      if (op === 'insert') {
+        naturalCheck(field, 'index', args[0]);
+        stringCheck(field, args[1]);
+      } else if (op === 'delete') {
+        naturalCheck(field, 'index', args[0]);
+        naturalCheck(field, 'length', args[1]);
+      } else {
+        stringCheck(field, args[0]);
+      }
+      return;
+    case 'log':
+      logCheck(field, spec, args[0]);
+      return;
+    case 'claim':
+      return;
+  }
+}
