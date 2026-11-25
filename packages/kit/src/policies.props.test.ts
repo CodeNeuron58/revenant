@@ -1895,8 +1895,13 @@ interface ConvSpecs {
 interface ConvLoc {
   readonly names: ConvNames;
   readonly specs: ConvSpecs;
-  /** The Field path named in errors and in a Conflict_Record (`title`, `items.label`). */
+  /** The Field path named in errors (`title`, `items.label`). */
   readonly path: (name: string) => string;
+  /**
+   * The path passed to `claimPolicy.read`, which names the Field in its Conflict_Record:
+   * the bare name at the root, the write path `items/<id>/<field>` in a record.
+   */
+  readonly claimPath: string;
   readonly lww: MapEntry;
   readonly counter: unknown;
   readonly max: unknown;
@@ -1915,6 +1920,7 @@ function convRootLoc(doc: Y.Doc, specs: ConvSpecs): ConvLoc {
     names: n,
     specs,
     path: (name) => name,
+    claimPath: n.claim,
     lww: { parent: doc.getMap('rv:root'), key: n.lww },
     counter: doc.getMap(`rv:f:${n.counter}`),
     max: doc.getMap(`rv:f:${n.max}`),
@@ -1926,12 +1932,13 @@ function convRootLoc(doc: Y.Doc, specs: ConvSpecs): ConvLoc {
   };
 }
 
-function convRecordLoc(rec: Y.Map<unknown>, specs: ConvSpecs): ConvLoc {
+function convRecordLoc(rec: Y.Map<unknown>, specs: ConvSpecs, id: string): ConvLoc {
   const n = CONV_REC;
   return {
     names: n,
     specs,
     path: (name) => `${CONV_COLLECTION}.${name}`,
+    claimPath: `${CONV_COLLECTION}/${id}/${n.claim}`,
     lww: { parent: rec, key: n.lww },
     counter: rec.get(n.counter),
     max: rec.get(n.max),
@@ -1970,7 +1977,7 @@ function readConvLoc(loc: ConvLoc, who: string): Record<string, unknown> {
     [n.set]: [...mustRead(setPolicy.read(loc.set, s.set, path(n.set)), who, path(n.set))],
     [n.text]: mustRead(textPolicy.read(loc.textRead, s.text, path(n.text)), who, path(n.text)),
     [n.log]: mustRead(logPolicy.read(loc.log, s.log, path(n.log)), who, path(n.log)),
-    [n.claim]: mustRead(claimPolicy.read(loc.claim, s.claim, path(n.claim)), who, path(n.claim)),
+    [n.claim]: mustRead(claimPolicy.read(loc.claim, s.claim, loc.claimPath), who, loc.claimPath),
   };
 }
 
@@ -1982,7 +1989,7 @@ interface ConvDocSpecs {
 /** Stand-in for the engine's `values()`: the root Fields and every record, keyed by id. */
 function valuesOf(doc: Y.Doc, specs: ConvDocSpecs, who: string): Record<string, unknown> {
   const items: Record<string, unknown> = {};
-  for (const [id, rec] of convRecords(doc, who)) items[id] = readConvLoc(convRecordLoc(rec, specs.rec), `${who}, record ${id}`);
+  for (const [id, rec] of convRecords(doc, who)) items[id] = readConvLoc(convRecordLoc(rec, specs.rec, id), `${who}, record ${id}`);
   return { root: readConvLoc(convRootLoc(doc, specs.root), who), [CONV_COLLECTION]: items };
 }
 
@@ -1992,12 +1999,15 @@ type ConvConflict = NonNullable<ClaimValue['conflict']>;
 function conflictsOf(doc: Y.Doc, specs: ConvDocSpecs, who: string): Array<{ readonly record: string | null; readonly conflict: ConvConflict }> {
   const out: Array<{ readonly record: string | null; readonly conflict: ConvConflict }> = [];
   const take = (record: string | null, loc: ConvLoc): void => {
-    const path = loc.path(loc.names.claim);
+    const path = loc.claimPath;
     const v = mustRead(claimPolicy.read(loc.claim, loc.specs.claim, path), who, path);
-    if (v.conflict !== null) out.push({ record, conflict: v.conflict });
+    if (v.conflict !== null) {
+      expect(v.conflict.field, `${who}: Conflict_Record field`).toBe(path);
+      out.push({ record, conflict: v.conflict });
+    }
   };
   take(null, convRootLoc(doc, specs.root));
-  for (const [id, rec] of convRecords(doc, who)) take(id, convRecordLoc(rec, specs.rec));
+  for (const [id, rec] of convRecords(doc, who)) take(id, convRecordLoc(rec, specs.rec, id));
   return out;
 }
 
@@ -2287,7 +2297,7 @@ function checkConvScenario(s: ConvScenario, coverage: ConvCoverage): void {
         const records = convRecords(doc, who);
         const chosen = records[step.rec % Math.max(records.length, 1)];
         if (chosen === undefined) continue; // this replica holds no record yet
-        loc = convRecordLoc(chosen[1], specs.rec);
+        loc = convRecordLoc(chosen[1], specs.rec, chosen[0]);
         if (creatorOf.get(chosen[0]) !== step.at) remoteRecordWrite = true;
       }
       const pool = step.rec === null ? s.stringPool : s.numberPool;
