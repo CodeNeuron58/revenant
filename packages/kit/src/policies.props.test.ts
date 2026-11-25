@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { createReplicas } from '../test/replicas';
 import {
   f,
+  type ClaimSpec,
   type CounterSpec,
   type JsonValue,
   type LogSpec,
@@ -23,17 +24,23 @@ import {
   type TextSpec,
 } from './define-doc';
 import {
+  claimPolicy,
+  compareClaims,
   compareMax,
   counterPolicy,
   logPolicy,
   lwwPolicy,
+  makeWriterKey,
   maxPolicy,
   setPolicy,
   textPolicy,
+  type Claimant,
+  type ClaimValue,
   type FieldTarget,
   type LogEntry,
   type MapEntry,
   type TextSlot,
+  type WriteCtx,
 } from './policies';
 
 // ---------------------------------------------------------------------------
@@ -1499,4 +1506,333 @@ describe('Property 11: Logs are append-only, exactly once, in a shared order', (
     expect(Object.isFrozen(logPolicy.ops)).toBe(true);
     expect(Object.isFrozen(logPolicy)).toBe(true);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Property 12
+//
+// The claim Field `courier` is a root field in `rv:f:courier`.
+//
+// Every write uses a `WriteCtx` built here rather than `r.ctx(i)`: a Device_Id
+// from a small pool ('B' < 'a' < 'b' in UTF-16 order), the replica's Yjs client
+// id, and the writer key made from both. Two replicas may share a Device_Id,
+// like two tabs of one device: one Device_Id, two writer keys. `now()` returns a
+// generated timestamp in 0..3, so ties are common, and `uuid()` a generated
+// claim id that is unique within the scenario.
+//
+// Model (sub-property B). A successful claim is one Yjs struct by its
+// replica's client, at the clock read just before it (checked). The claim map
+// is a root type and each claim writes a fresh key, so only the client's own
+// earlier structs can hold a claim back. As in Properties 9 and 11, claim C is
+// integrated on replica i iff `clockOf(docs[i], C.client) > C.clock`, and every
+// replica must read exactly its integrated claims.
+
+const CLAIM_FIELD = 'courier';
+const claimSpec = f.claim() as ClaimSpec;
+const DEVICE_POOL = ['a', 'b', 'B'] as const;
+const claimDeviceArb: fc.Arbitrary<string> = fc.constantFrom(...DEVICE_POOL);
+const claimAtArb: fc.Arbitrary<number> = fc.integer({ min: 0, max: 3 });
+const claimIdsArb = (n: number): fc.Arbitrary<readonly string[]> =>
+  fc.uniqueArray(fc.string({ minLength: 1, maxLength: 3 }), { minLength: n, maxLength: n });
+
+const claimSlot = (doc: Y.Doc): Y.Map<unknown> => doc.getMap(`rv:f:${CLAIM_FIELD}`);
+const claimTarget = (doc: Y.Doc): FieldTarget<ClaimSpec> => ({ field: CLAIM_FIELD, spec: claimSpec, slot: claimSlot(doc) });
+
+function claimRead(doc: Y.Doc, who: string): ClaimValue {
+  const res = claimPolicy.read(claimSlot(doc), claimSpec, CLAIM_FIELD);
+  if (!res.ok) throw new Error(`${who}: claim field read as malformed`);
+  return res.value;
+}
+
+function claimCtx(doc: Y.Doc, deviceId: string, now: () => number, uuid: () => string): WriteCtx {
+  return { deviceId, clientId: doc.clientID, writerKey: makeWriterKey(deviceId, doc.clientID), now, uuid };
+}
+
+/** The value a replica holding exactly `claims` must read: the minimum wins, and two or more make a Conflict_Record listing all. */
+function expectedClaimValue(claims: readonly Claimant[]): ClaimValue {
+  const sorted = [...claims].sort(compareClaims);
+  const winner = sorted[0] ?? null;
+  const conflict = winner !== null && sorted.length >= 2 ? { field: CLAIM_FIELD, winner, claimants: sorted } : null;
+  return { winner, conflict };
+}
+
+/** Checks the Conflict_Record invariants that `toEqual` cannot: `winner` is the very object `claimants[0]`. */
+function expectConflictShape(v: ClaimValue, claims: number, who: string): void {
+  if (claims < 2) {
+    expect(v.conflict, `${who}: conflict with ${claims} claim(s)`).toBeNull();
+    return;
+  }
+  expect(v.conflict, `${who}: no conflict with ${claims} claims`).not.toBeNull();
+  expect(v.conflict?.claimants.length, `${who}: conflict claimant count`).toBe(claims);
+  expect(v.conflict?.winner, `${who}: conflict winner is not claimants[0]`).toBe(v.conflict?.claimants[0]);
+  expect(v.conflict?.winner, `${who}: conflict winner differs from winner()`).toBe(v.winner);
+}
+
+interface ClaimCoverage {
+  /** Runs where two claims share a timestamp. */
+  ties: number;
+  /** Runs where two claims share a Device_Id (two writer keys). */
+  sameDevice: number;
+  /** Runs where two claims share both, so the claim id decides. */
+  fullTies: number;
+  /** Runs ending with a Conflict_Record of three or more claimants. */
+  threePlus: number;
+  /** Claim attempts on a replica that already showed a winner. */
+  alreadyClaimed: number;
+}
+
+function countClaims(claims: readonly Claimant[], coverage: ClaimCoverage): void {
+  let tie = false;
+  let same = false;
+  let full = false;
+  for (const [k, a] of claims.entries()) {
+    for (const b of claims.slice(k + 1)) {
+      tie ||= a.at === b.at;
+      same ||= a.deviceId === b.deviceId;
+      full ||= a.at === b.at && a.deviceId === b.deviceId;
+    }
+  }
+  if (tie) coverage.ties++;
+  if (same) coverage.sameDevice++;
+  if (full) coverage.fullTies++;
+  if (claims.length >= 3) coverage.threePlus++;
+}
+
+// Sub-property A: concurrent claims, then full delivery.
+
+interface ConcurrentClaimScenario {
+  readonly replicas: number;
+  readonly devices: readonly string[];
+  /** Replicas that claim, each once, before receiving anything. */
+  readonly claimers: readonly number[];
+  readonly ats: readonly number[];
+  readonly claimIds: readonly string[];
+  readonly first: readonly FinalPlan[];
+  readonly second: readonly FinalPlan[];
+}
+
+const concurrentClaimScenarioArb: fc.Arbitrary<ConcurrentClaimScenario> = fc
+  .integer({ min: 2, max: 5 })
+  .chain((replicas) => {
+    const perReplica = <T>(arb: fc.Arbitrary<T>): fc.Arbitrary<T[]> =>
+      fc.array(arb, { minLength: replicas, maxLength: replicas });
+    return fc.record({
+      replicas: fc.constant(replicas),
+      devices: perReplica(claimDeviceArb),
+      claimers: fc.subarray(range(replicas), { minLength: 1 }),
+      ats: perReplica(claimAtArb),
+      claimIds: claimIdsArb(replicas),
+      first: perReplica(finalPlanArb),
+      second: perReplica(finalPlanArb),
+    });
+  });
+
+/** Fresh replicas: `order` claims in turn, then every replica receives the whole log per `plans`. Returns the merged value. */
+function runConcurrentClaims(s: ConcurrentClaimScenario, order: readonly number[], plans: readonly FinalPlan[]): ClaimValue {
+  const r = createReplicas(s.replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    const made: Claimant[] = [];
+    for (const i of order) {
+      const doc = docAt(i);
+      const mine: Claimant = { claimId: s.claimIds[i] as string, deviceId: s.devices[i] as string, at: s.ats[i] as number };
+      const before = r.log.length;
+      const res = claimPolicy.ops.claim(claimTarget(doc), claimCtx(doc, mine.deviceId, () => mine.at, () => mine.claimId));
+      expect(res, `replica ${i} claim on an empty field`).toEqual({ ok: true, claimant: mine });
+      expect(r.log.length - before, `replica ${i} claim update count`).toBe(1);
+      made.push(mine);
+    }
+
+    for (const i of range(s.replicas)) r.deliver(i, finalOrder(r.log.length, plans[i] as FinalPlan));
+
+    const want = expectedClaimValue(made);
+    for (const i of range(s.replicas)) {
+      const v = claimRead(docAt(i), `final, replica ${i}`);
+      expect(v, `final, replica ${i}`).toEqual(want);
+      expectConflictShape(v, made.length, `final, replica ${i}`);
+    }
+    return claimRead(docAt(0), 'final, replica 0');
+  } finally {
+    r.destroy();
+  }
+}
+
+// Sub-property B: claims, unrelated writes and partial deliveries interleaved.
+
+interface ClaimStep {
+  readonly kind: 'claim';
+  readonly at: number;
+  /** The timestamp `now()` returns for this attempt. */
+  readonly t: number;
+}
+
+/** An unrelated write to the counter `qty` in the same document. */
+interface IncStep {
+  readonly kind: 'inc';
+  readonly at: number;
+  readonly n: number;
+}
+
+interface ClaimScenario {
+  readonly replicas: number;
+  readonly devices: readonly string[];
+  readonly steps: ReadonlyArray<ClaimStep | IncStep | DeliverStep>;
+  /** Handed out in turn by `uuid()`. Never runs out: each step calls it at most once. */
+  readonly claimIds: readonly string[];
+  readonly final: readonly FinalPlan[];
+}
+
+const claimScenarioArb: fc.Arbitrary<ClaimScenario> = fc.integer({ min: 2, max: 5 }).chain((replicas) => {
+  const at = fc.integer({ min: 0, max: replicas - 1 });
+  return fc.record({
+    replicas: fc.constant(replicas),
+    devices: fc.array(claimDeviceArb, { minLength: replicas, maxLength: replicas }),
+    steps: fc.array(
+      fc.oneof(
+        { weight: 4, arbitrary: fc.record({ kind: fc.constant('claim' as const), at, t: claimAtArb }) },
+        { weight: 2, arbitrary: fc.record({ kind: fc.constant('inc' as const), at, n: fc.integer({ min: 1, max: 9 }) }) },
+        { weight: 3, arbitrary: deliverStepArb(replicas) },
+      ),
+      { maxLength: MAX_STEPS, size: 'medium' },
+    ),
+    claimIds: claimIdsArb(MAX_STEPS),
+    final: fc.array(finalPlanArb, { minLength: replicas, maxLength: replicas }),
+  });
+});
+
+function checkClaimScenario({ replicas, devices, steps, claimIds, final }: ClaimScenario, coverage: ClaimCoverage): void {
+  const qtySpec = f.counter(0) as CounterSpec;
+  const r = createReplicas(replicas);
+  try {
+    const docAt = (i: number): Y.Doc => r.docs[i] as Y.Doc;
+    const issued: string[] = [];
+    const ctxFor = (i: number, t: number): WriteCtx =>
+      claimCtx(docAt(i), devices[i] as string, () => t, () => {
+        const id = claimIds[issued.length];
+        if (id === undefined) throw new Error('test ran out of claim ids');
+        issued.push(id);
+        return id;
+      });
+
+    // Every successful claim, with the client and clock of its struct.
+    const successes: Array<{ readonly claimant: Claimant; readonly client: number; readonly clock: number }> = [];
+    // lastConflict[i]: the claimants of the last Conflict_Record replica i showed.
+    const lastConflict: Array<readonly Claimant[] | null> = range(replicas).map(() => null);
+
+    const expectModel = (when: string): void => {
+      for (const i of range(replicas)) {
+        const doc = docAt(i);
+        const held = successes.filter((c) => clockOf(doc, c.client) > c.clock).map((c) => c.claimant);
+        const v = claimRead(doc, `${when}, replica ${i}`);
+        expect(v, `${when}, replica ${i} vs its integrated claims`).toEqual(expectedClaimValue(held));
+        expectConflictShape(v, held.length, `${when}, replica ${i}`);
+        const prev = lastConflict[i] ?? null;
+        if (prev !== null) {
+          expect(v.conflict, `${when}, replica ${i} lost its Conflict_Record`).not.toBeNull();
+          const ids = new Set(v.conflict?.claimants.map((c) => c.claimId));
+          for (const c of prev) expect(ids.has(c.claimId), `${when}, replica ${i} dropped claimant ${c.claimId}`).toBe(true);
+        }
+        if (v.conflict !== null) lastConflict[i] = v.conflict.claimants;
+      }
+    };
+
+    for (const [k, step] of steps.entries()) {
+      const when = `step ${k} (${step.kind})`;
+      if (step.kind === 'claim') {
+        const doc = docAt(step.at);
+        const before = claimRead(doc, `${when}, before`);
+        const clock = clockOf(doc, doc.clientID);
+        const logBefore = r.log.length;
+        const res = claimPolicy.ops.claim(claimTarget(doc), ctxFor(step.at, step.t));
+        if (before.winner !== null) {
+          expect(res, `${when}: claim after a visible winner`).toEqual({
+            ok: false,
+            reason: 'already-claimed',
+            winner: before.winner,
+          });
+          expect(r.log.length, `${when}: already-claimed emitted an update`).toBe(logBefore);
+          expect(clockOf(doc, doc.clientID), `${when}: already-claimed advanced the clock`).toBe(clock);
+          expect(claimRead(doc, `${when}, after`), `${when}: already-claimed changed the read value`).toEqual(before);
+          coverage.alreadyClaimed++;
+        } else {
+          expect(res.ok, `${when}: claim on an unclaimed field`).toBe(true);
+          if (!res.ok) throw new Error('unreachable');
+          expect(res.claimant, `${when}: claimant`).toEqual({
+            claimId: issued[issued.length - 1],
+            deviceId: devices[step.at],
+            at: step.t,
+          });
+          expect(r.log.length - logBefore, `${when}: claim update count`).toBe(1);
+          expect(clockOf(doc, doc.clientID), `${when}: claim struct length`).toBe(clock + 1);
+          successes.push({ claimant: res.claimant, client: doc.clientID, clock });
+        }
+      } else if (step.kind === 'inc') {
+        const doc = docAt(step.at);
+        const logBefore = r.log.length;
+        counterPolicy.ops.increment(
+          { field: 'qty', spec: qtySpec, slot: doc.getMap('rv:f:qty') },
+          ctxFor(step.at, 0),
+          step.n,
+        );
+        expect(r.log.length - logBefore, `${when}: increment update count`).toBe(1);
+      } else {
+        const seqs = picked(step, r.log.length);
+        for (const to of step.to) r.deliver(to, seqs);
+      }
+      expectModel(when);
+    }
+
+    // Heal: every replica receives the whole log in its own order, with duplicates.
+    for (const i of range(replicas)) r.deliver(i, finalOrder(r.log.length, final[i] as FinalPlan));
+    expectModel('final');
+
+    const all = successes.map((c) => c.claimant);
+    const want = expectedClaimValue(all);
+    for (const i of range(replicas)) {
+      const v = claimRead(docAt(i), `final, replica ${i}`);
+      expect(v, `final, replica ${i} vs every successful claim`).toEqual(want);
+      expect(v.conflict === null, `final, replica ${i}: conflict iff two or more claims`).toBe(all.length < 2);
+    }
+    countClaims(all, coverage);
+  } finally {
+    r.destroy();
+  }
+}
+
+// Feature: kit-local-first-sync, Property 12: Claims have one order-independent winner and a complete Conflict_Record
+describe('Property 12: Claims have one order-independent winner and a complete Conflict_Record', () => {
+  it('concurrent claims delivered in any order with duplicates give every replica the same minimum winner and a full Conflict_Record', () => {
+    // **Validates: Requirements 3.9, 3.10, 3.14**
+    const coverage: ClaimCoverage = { ties: 0, sameDevice: 0, fullTies: 0, threePlus: 0, alreadyClaimed: 0 };
+    fc.assert(
+      fc.property(concurrentClaimScenarioArb, (s) => {
+        const a = runConcurrentClaims(s, s.claimers, s.first);
+        const b = runConcurrentClaims(s, [...s.claimers].reverse(), s.second);
+        expect(b, 'second run, other claim and delivery order').toEqual(a);
+        countClaims(
+          s.claimers.map((i) => ({ claimId: s.claimIds[i] as string, deviceId: s.devices[i] as string, at: s.ats[i] as number })),
+          coverage,
+        );
+      }),
+      { seed: 0x2026_1050, numRuns: 200 },
+    );
+    expect(coverage.ties, 'too few runs with two claims at the same timestamp').toBeGreaterThanOrEqual(30);
+    expect(coverage.sameDevice, 'too few runs with one Device_Id claiming from two writer keys').toBeGreaterThanOrEqual(40);
+    expect(coverage.fullTies, 'too few runs where only the claim id breaks the tie').toBeGreaterThanOrEqual(10);
+    expect(coverage.threePlus, 'too few Conflict_Records with three or more claimants').toBeGreaterThanOrEqual(30);
+  }, 240_000);
+
+  it('claims after a visible winner are refused unchanged, and conflicts persist through partitions and unrelated writes', () => {
+    // **Validates: Requirements 3.9, 3.10, 3.14, 3.15**
+    const coverage: ClaimCoverage = { ties: 0, sameDevice: 0, fullTies: 0, threePlus: 0, alreadyClaimed: 0 };
+    fc.assert(
+      fc.property(claimScenarioArb, (s) => checkClaimScenario(s, coverage)),
+      { seed: 0x2026_1051, numRuns: 200 },
+    );
+    expect(coverage.ties, 'too few runs with two claims at the same timestamp').toBeGreaterThanOrEqual(25);
+    expect(coverage.sameDevice, 'too few runs with one Device_Id claiming from two writer keys').toBeGreaterThanOrEqual(30);
+    expect(coverage.fullTies, 'too few runs where only the claim id breaks the tie').toBeGreaterThanOrEqual(8);
+    expect(coverage.threePlus, 'too few Conflict_Records with three or more claimants').toBeGreaterThanOrEqual(20);
+    expect(coverage.alreadyClaimed, 'too few claim attempts after a visible winner').toBeGreaterThanOrEqual(600);
+  }, 240_000);
 });
