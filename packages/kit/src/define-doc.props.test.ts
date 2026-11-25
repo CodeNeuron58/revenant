@@ -4,6 +4,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { defineDoc, f, POLICY_NAMES, type FieldSpec, type JsonValue, type PolicyName, type SchemaInput, type ValueType } from './define-doc';
+import { SchemaError } from './errors';
 
 // ---------------------------------------------------------------------------
 // Shared arbitraries
@@ -218,4 +219,193 @@ describe('Property 1: Valid schema definitions mirror their declarations', () =>
       { seed: 0x2026_1031, numRuns: 200 },
     );
   });
+});
+
+// ---------------------------------------------------------------------------
+// Property 2
+// ---------------------------------------------------------------------------
+
+/** One way to break a valid declaration, with the reason `defineDoc` must give for it. */
+interface Corruption {
+  readonly kind: 'missing' | 'unknown' | 'multi';
+  /** Readable name, so a counterexample shows which corruption was used. */
+  readonly label: string;
+  /** Returns a broken copy of the declaration. Never mutates `spec`. */
+  readonly apply: (spec: FieldSpec) => unknown;
+  /** Start of the reason `defineDoc` reports for the offending path. */
+  readonly reason: string;
+}
+
+const withPolicy = (spec: FieldSpec, policy: unknown): Record<string, unknown> => ({ ...spec, policy });
+
+const withoutPolicy = (spec: FieldSpec): Record<string, unknown> => {
+  const copy: Record<string, unknown> = { ...spec };
+  delete copy['policy'];
+  return copy;
+};
+
+const isPolicyString = (v: unknown): boolean =>
+  typeof v === 'string' && (POLICY_NAMES as readonly string[]).includes(v);
+
+/** Missing policy: key removed, `undefined`, an empty array, or a declaration that is not an object. */
+const missingPolicyArb: fc.Arbitrary<Corruption> = fc.constantFrom<Corruption>(
+  { kind: 'missing', label: 'policy key removed', apply: withoutPolicy, reason: 'missing policy' },
+  { kind: 'missing', label: 'policy: undefined', apply: (s) => withPolicy(s, undefined), reason: 'missing policy' },
+  { kind: 'missing', label: 'policy: []', apply: (s) => withPolicy(s, []), reason: 'missing policy' },
+  { kind: 'missing', label: 'empty declaration {}', apply: () => ({}), reason: 'missing policy' },
+  { kind: 'missing', label: 'null declaration', apply: () => null, reason: 'missing policy' },
+);
+
+/** Unknown policy: any string other than the seven names, near-misses, and non-string values. */
+const unknownPolicyArb: fc.Arbitrary<Corruption> = fc
+  .oneof(
+    fc.string({ unit: 'grapheme', maxLength: 12 }).filter((s) => !isPolicyString(s)),
+    fc.constantFrom<unknown>(
+      'LWW',
+      ' lww',
+      'lww ',
+      '',
+      'Lww',
+      'Counter',
+      'counters',
+      'lww,counter',
+      'lww|counter',
+      'last-write-wins',
+      'toString',
+      '__proto__',
+    ),
+    fc.constantFrom<unknown>(null, 0, 42, Number.NaN, true, false, {}, { policy: 'lww' }),
+  )
+  .map((value) => ({
+    kind: 'unknown' as const,
+    label: `policy: ${String(typeof value === 'string' ? JSON.stringify(value) : value)}`,
+    apply: (s: FieldSpec) => withPolicy(s, value),
+    reason: 'unknown policy',
+  }));
+
+/**
+ * More than one policy. `defineDoc` reads an array `policy` with two or more
+ * entries as several policies, whatever the entries are. A one-element array
+ * is also rejected, as "must be a single name".
+ */
+const multiPolicyArb: fc.Arbitrary<Corruption> = fc.oneof(
+  fc
+    .oneof(
+      fc.array(fc.constantFrom(...POLICY_NAMES), { minLength: 2, maxLength: 7 }),
+      fc.array(fc.oneof(fc.constantFrom(...POLICY_NAMES), fc.string({ maxLength: 6 })), {
+        minLength: 2,
+        maxLength: 4,
+      }),
+    )
+    .map((policies) => ({
+      kind: 'multi' as const,
+      label: `policy: ${JSON.stringify(policies)}`,
+      apply: (s: FieldSpec) => withPolicy(s, policies),
+      reason: 'more than one policy',
+    })),
+  fc.constantFrom(...POLICY_NAMES).map((p) => ({
+    kind: 'multi' as const,
+    label: `policy: ["${p}"]`,
+    apply: (s: FieldSpec) => withPolicy(s, [p]),
+    reason: 'policy must be a single name',
+  })),
+);
+
+const corruptionArb: fc.Arbitrary<Corruption> = fc.oneof(missingPolicyArb, unknownPolicyArb, multiPolicyArb);
+
+/** A valid schema plan plus one optional corruption per field (root fields first, then each collection in order). */
+interface CorruptPlan {
+  readonly plan: SchemaPlan;
+  readonly corruptions: ReadonlyArray<Corruption | null>;
+}
+
+const corruptPlanArb: fc.Arbitrary<CorruptPlan> = schemaPlanArb.chain((plan) => {
+  const total = plan.root.length + plan.collections.reduce((n, [, entries]) => n + entries.length, 0);
+  return fc
+    .array(fc.option(corruptionArb, { nil: null }), { minLength: total, maxLength: total })
+    .filter((corruptions) => corruptions.some((c) => c !== null))
+    .map((corruptions) => ({ plan, corruptions }));
+});
+
+interface Offending {
+  readonly path: string;
+  readonly collection: string | null;
+  readonly field: string;
+  readonly corruption: Corruption;
+}
+
+/** Builds the broken schema object and lists every field that was corrupted. */
+function toInvalidInput({ plan, corruptions }: CorruptPlan): { input: unknown; offending: Offending[] } {
+  const offending: Offending[] = [];
+  let index = 0;
+  const fieldMap = (
+    entries: ReadonlyArray<readonly [string, BuiltField]>,
+    collection: string | null,
+  ): Record<string, unknown> =>
+    Object.fromEntries(
+      entries.map(([field, built]) => {
+        const corruption = corruptions[index++] ?? null;
+        if (corruption === null) return [field, built.spec];
+        const path = collection === null ? field : `${collection}.${field}`;
+        offending.push({ path, collection, field, corruption });
+        return [field, corruption.apply(built.spec)];
+      }),
+    );
+  const input = {
+    name: plan.name,
+    fields: fieldMap(plan.root, null),
+    collections: Object.fromEntries(plan.collections.map(([c, entries]) => [c, { fields: fieldMap(entries, c) }])),
+  };
+  return { input, offending };
+}
+
+// Runtime test: the compile-time `ValidSchema` check is bypassed on purpose.
+const defineDocUnchecked = defineDoc as unknown as (schema: unknown) => unknown;
+
+// Feature: kit-local-first-sync, Property 2: Invalid schemas are rejected completely
+describe('Property 2: Invalid schemas are rejected completely', () => {
+  it('throws one SchemaError naming the schema, every offending path and all seven policies, and returns nothing', () => {
+    // **Validates: Requirements 1.3, 1.4, 1.9**
+    fc.assert(
+      fc.property(corruptPlanArb, (corruptPlan) => {
+        const { input, offending } = toInvalidInput(corruptPlan);
+        const schemaName = corruptPlan.plan.name;
+
+        let result: unknown;
+        let thrown: unknown;
+        try {
+          result = defineDocUnchecked(input);
+        } catch (e) {
+          thrown = e;
+        }
+
+        // Req 1.3: no definition, partial or otherwise.
+        expect(result).toBeUndefined();
+        expect(thrown).toBeInstanceOf(SchemaError);
+        const error = thrown as SchemaError;
+
+        // Names the schema.
+        expect(error.schemaName).toBe(schemaName);
+        expect(error.message).toContain(`Schema '${schemaName}'`);
+
+        // Lists the seven accepted policies.
+        expect(error.message).toContain(`Every Field must declare exactly one policy: ${POLICY_NAMES.join(', ')}.`);
+        for (const p of POLICY_NAMES) expect(error.message).toContain(p);
+
+        // Names every offending field and no valid one. Compared as a multiset,
+        // because a root field `a.b` and field `b` of collection `a` share a path.
+        expect(sorted(error.paths)).toEqual(sorted(offending.map((o) => o.path)));
+        for (const { path, corruption } of offending) {
+          // Req 1.4: a field without a policy is reported, never read as `lww`.
+          expect(error.message).toContain(`  - ${path}: ${corruption.reason}`);
+        }
+
+        // Req 1.9: collection fields are named by collection name and field name.
+        for (const o of offending) {
+          if (o.collection !== null) expect(error.paths).toContain(`${o.collection}.${o.field}`);
+        }
+      }),
+      { seed: 0x2026_1032, numRuns: 200 },
+    );
+  }, 30_000);
 });

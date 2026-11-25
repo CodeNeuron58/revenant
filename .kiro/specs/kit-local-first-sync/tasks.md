@@ -54,7 +54,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 1.1, 1.8**
     - `src/define-doc.props.test.ts`, fixed `seed`, `numRuns >= 100`, tag comment `// Feature: kit-local-first-sync, Property 1: ...`
 
-  - [ ]* 3.3 Write property test for invalid schema rejection
+  - [x]* 3.3 Write property test for invalid schema rejection
     - **Property 2: Invalid schemas are rejected completely**
     - **Validates: Requirements 1.3, 1.4, 1.9**
     - Same file as 3.2; generate missing, unknown and multi-policy declarations across root fields and collections
