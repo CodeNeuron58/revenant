@@ -64,7 +64,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Unit test that `defineDoc` throws for a schema with zero fields
     - _Requirements: 1.2, 1.7_
 
-- [x] 4. Merge policies in `packages/kit/src/policies.ts`
+- [ ] 4. Merge policies in `packages/kit/src/policies.ts`
   - [x] 4.1 Implement the policy interface and the `lww`, `counter` and `max` policies
     - `Policy<Spec, Value, Ops>` with `create`, `read` (shape check returning `{ ok: true, value } | { ok: false }`) and `ops`; `WriteCtx` with `deviceId`, `clientId`, `writerKey`, `now`, `uuid`
     - `lww`: value stored under the field key; `set(v)`
