@@ -277,7 +277,7 @@ Each policy is an object implementing:
 interface Policy<Spec, Value, Ops> {
   name: PolicyName
   create(parent: YMapLike, key: string, spec: Spec, initial?: Value, ctx: WriteCtx): void
-  read(slot: unknown, spec: Spec): { ok: true; value: Value } | { ok: false }   // shape check
+  read(slot: unknown, spec: Spec, field?: string): { ok: true; value: Value } | { ok: false }   // shape check; field is the path, used only by claim
   ops: { [K in keyof Ops]: (slot: unknown, ctx: WriteCtx, ...args: any[]) => void }
 }
 interface WriteCtx { deviceId: string; clientId: number; writerKey: string; now(): number; uuid(): string }
@@ -317,6 +317,7 @@ type ClaimResult =
   | { ok: false; reason: 'already-claimed'; winner: Claimant }
 ```
 
+- `ConflictRecord.field` is the field's path: the bare name for a root field (`courier`) and the write path for a record field (`items/<id>/courier`, the same path format `write` uses). The engine passes the same path as the third argument of `policy.read(slot, spec, field)`. Only `claim` uses it, to fill `ConflictRecord.field`; the other policies ignore it.
 - `compareClaims` is a strict total order because `claimId` is a UUID unique to each claim. Equal timestamps fall through to Device_Id, and equal Device_Ids fall through to `claimId`. The winner is the minimum of all valid stored claims. It depends only on the set of claims, never on arrival order (Req 3.9).
 - `claim()` on a field where this Replica already sees a valid claim writes nothing and returns `already-claimed` with the current winner. So any second stored entry comes from a Replica that had not seen the first: it was concurrent.
 - `ClaimHandle` exposes `winner(): Claimant | null` and `conflict(): ConflictRecord | null`. `conflict()` is non-null iff two or more valid claims are stored, and it lists every claim, so a device that claimed twice from two tabs appears twice with distinct `claimId`s (Req 3.10). With exactly one claim, `conflict()` is null (Req 3.14). Claims are never deleted, so Conflict_Records are never removed automatically. `doc.conflicts()` lists every current Conflict_Record across root fields and records.
