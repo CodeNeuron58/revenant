@@ -180,6 +180,7 @@ describe('defineDoc with zero fields', () => {
   it.each([
     { name: 'empty' },
     { name: 'empty', fields: {} },
+    { name: 'empty', fields: {}, collections: {} },
     { name: 'empty', fields: {}, collections: { items: { fields: {} } } },
   ])('throws the no-Fields error for %j', (schema) => {
     const err = schemaErrorOf(() => defineUntyped(schema));

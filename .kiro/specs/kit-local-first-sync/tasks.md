@@ -41,7 +41,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Kill the spawned server in `afterAll`
     - _Requirements: 5.4, 5.11, 6.3, 6.6_
 
-- [ ] 3. Schema declaration with `defineDoc`
+- [x] 3. Schema declaration with `defineDoc`
   - [x] 3.1 Implement kit errors and `defineDoc`
     - `src/errors.ts`: `SchemaError`, `UnknownFieldError`, `PolicyOperationError`, `CounterRangeError`, `InvalidUpdateError`, `InvalidStateSummaryError`
     - `src/define-doc.ts`: `PolicyName`, `JsonValue`, `MaxValue`, `SetMember`, the `FieldSpec` discriminated union on a single literal `policy`, the `f` builders with phantom value types, `SchemaInput`, `ValidSchema<S>` (maps a widened policy union to `never`), and `defineDoc<const S>`
@@ -59,7 +59,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 1.3, 1.4, 1.9**
     - Same file as 3.2; generate missing, unknown and multi-policy declarations across root fields and collections
 
-  - [ ]* 3.4 Write compile-time and zero-field tests
+  - [x]* 3.4 Write compile-time and zero-field tests
     - `test/fixtures/bad-missing-policy.doc.ts`, `bad-unknown-policy.doc.ts`, `bad-two-policies.doc.ts` (excluded from the main `tsconfig`), compiled in `test/schema-types.test.ts` with the TypeScript compiler API; assert a diagnostic located at the offending field declaration
     - Unit test that `defineDoc` throws for a schema with zero fields
     - _Requirements: 1.2, 1.7_
