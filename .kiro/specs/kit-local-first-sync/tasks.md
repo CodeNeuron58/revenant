@@ -74,7 +74,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 3.2, 3.3, 3.4, 3.11, 3.12, 3.13_
 
   - [x] 4.2 Implement the `set`, `text` and `log` policies
-    - `set`: `Y.Map<memberKey, Y.Map<tag, boolean>>`; `add` writes a fresh tag `true`, `remove` sets every observed tag to `false`, removing an absent member is a no-op (add wins)
+    - `set`: `Y.Map<tag, { m: member, on: boolean }>`; `add` writes a fresh tag `on: true`, `remove` sets every observed tag for the member to `on: false`, removing an absent member is a no-op (add wins). A nested per-member `Y.Map<memberKey, Y.Map<tag, boolean>>` was rejected because two Replicas that concurrently add the same absent member each create that member's inner `Y.Map`, Yjs keeps only one of them, and tags written into the other are lost, which breaks the container-creation rule
     - `text`: `Y.Map{ t: Y.Text, rev }` for record slots, root types `rv:text:<name>` and `rv:rev` for root fields; `insert`, `delete`, `replace`; every op that deletes characters also writes `rev = uuid()` so the local clock advances
     - `log`: `Y.Array<{ id, at, by, value }>` with `append(value)` only; `read` skips entries that fail `validate`
     - _Requirements: 3.5, 3.6, 3.7, 3.8, 3.12_
