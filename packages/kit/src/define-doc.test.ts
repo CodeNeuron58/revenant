@@ -168,6 +168,31 @@ describe('defineDoc with invalid fields', () => {
     expect(err.message).toContain("  - status: unknown policy 'lwww'");
   });
 
+  it('rejects a collection that shares its name with a root Field', () => {
+    const err = schemaErrorOf(() =>
+      defineUntyped({
+        name: 'clash',
+        fields: { items: f.lww('') },
+        collections: { items: { fields: { label: f.lww('') } } },
+      }),
+    );
+    expect(err.paths).toEqual(['items']);
+    expect(err.message).toContain('  - items: collection name clashes with a root Field of the same name');
+  });
+
+  it('reports a name clash in the same error as other offences', () => {
+    const err = schemaErrorOf(() =>
+      defineUntyped({
+        name: 'clash-and-more',
+        fields: { items: f.counter(), title: { default: 'x' } },
+        collections: { items: { fields: { label: f.lww('') } } },
+      }),
+    );
+    expect([...err.paths].sort()).toEqual(['items', 'title']);
+    expect(err.message).toContain('  - items: collection name clashes with a root Field of the same name');
+    expect(err.message).toContain('  - title: missing policy');
+  });
+
   it('rejects a collection without a fields object', () => {
     const err = schemaErrorOf(() =>
       defineUntyped({ name: 'bad-coll', fields: { t: f.text() }, collections: { items: {} } }),

@@ -131,7 +131,9 @@ const schemaPlanArb: fc.Arbitrary<SchemaPlan> = fc
       selector: ([name]) => name,
     }),
   })
-  .filter((plan) => plan.root.length + plan.collections.length > 0);
+  .filter((plan) => plan.root.length + plan.collections.length > 0)
+  // A collection may not share its name with a root Field, so keep the two name sets disjoint.
+  .filter((plan) => plan.collections.every(([c]) => !plan.root.some(([n]) => n === c)));
 
 /**
  * Builds the schema object handed to `defineDoc`. `Object.fromEntries` defines

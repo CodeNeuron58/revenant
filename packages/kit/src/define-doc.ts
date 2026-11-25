@@ -381,6 +381,10 @@ export function defineDoc<const S extends SchemaInput>(schema: S & ValidSchema<S
       offences.push({ path: cname, reason: "collection names must be non-empty and contain no '/' or '.'" });
       continue;
     }
+    // `values()` holds root Fields and collections at the same top level.
+    if (Object.hasOwn(rawFields, cname)) {
+      offences.push({ path: cname, reason: 'collection name clashes with a root Field of the same name' });
+    }
     const cfields = isRecord(cdecl) ? cdecl['fields'] : undefined;
     if (!isRecord(cfields)) {
       offences.push({ path: cname, reason: 'collection must declare a fields object' });
