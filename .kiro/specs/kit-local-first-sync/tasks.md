@@ -8,7 +8,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
 
 ## Tasks
 
-- [ ] 1. Scaffold the workspace and the kit package
+- [x] 1. Scaffold the workspace and the kit package
   - [x] 1.1 Create the pnpm workspace root
     - Add root `package.json` (`private: true`, exact `packageManager` pnpm version, `engines.node` `>=22` so Node's global `WebSocket` is available), `pnpm-workspace.yaml` (`packages/*`, `apps/*`) and `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `moduleResolution: bundler`, `jsx: react-jsx`)
     - Add root scripts: `test` (Vitest with `test.projects: ['packages/*']` in a root `vitest.config.ts`, `passWithNoTests` so it passes before any package exists; it runs every `*.test.ts`, including `*.props.test.ts` property tests), `test:props` (same, filtered to `*.props.test.ts`), `typecheck` (`pnpm -r --if-present typecheck`)
@@ -16,7 +16,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Make sure `.gitignore` covers `node_modules/`, `dist/`, `test-results/` and `playwright-report/`, and does not list `.kiro/`
     - _Requirements: 9.9_
 
-  - [ ] 1.2 Create `packages/kit` as `@revenant/kit`
+  - [x] 1.2 Create `packages/kit` as `@revenant/kit`
     - `package.json` with exact versions (no `^` or `~`): dependencies `yjs` 13.6.x and `y-indexeddb` 9.x; `react` as a peer dependency and exact-pinned devDependency; devDependencies `typescript`, `vite`, `vitest`, `fast-check`. Use Context7 to confirm the current Yjs 13.6 and fast-check APIs before pinning. Add `@types/react` and `@types/node` as exact-pinned devDependencies only, never as dependencies
     - Scripts: `test` (`vitest`, which picks up every `*.test.ts` including `*.props.test.ts`), `test:props` (`vitest props.test`), `typecheck` (`tsc --noEmit -p tsconfig.json`)
     - `tsconfig.json` extends the base and includes `src/` and `test/`, excluding `test/fixtures/bad-*.doc.ts` and `e2e/`
@@ -24,7 +24,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Placeholder `src/index.ts` and a smoke test `src/index.test.ts` so `pnpm test --run` runs at least one kit test
     - _Requirements: 8.1, 9.9_
 
-  - [ ] 1.3 Add the manifest guard test
+  - [x] 1.3 Add the manifest guard test
     - `packages/kit/test/manifest.test.ts`: fail if `packages/kit/package.json` lists `y-websocket`, `y-protocols`, `fake-indexeddb` or `ws` in `dependencies` or `devDependencies`; fail if any version range in the kit or root manifest starts with `^` or `~`
     - For every `apps/*/package.json` that exists, fail unless it lists `@revenant/kit` as a dependency and lists none of `yjs`, `y-indexeddb`, `y-websocket`, `@y/*`
     - This guard enforces requirements that no other check covers, so it is not optional
