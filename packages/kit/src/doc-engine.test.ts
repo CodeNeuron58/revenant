@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { allPolicies } from '../test/fixtures/all-policies.doc';
 import { defineDoc, f } from './define-doc';
 import { DocEngine } from './doc-engine';
 import { CounterRangeError, PolicyOperationError, UnknownFieldError } from './errors';
 import { LOCAL } from './origins';
+import type { KitErrorEvent } from './sync-status';
 
 const engines: { destroy(): void }[] = [];
 
@@ -442,5 +443,184 @@ describe('DocEngine record collections', () => {
       void q;
     };
     expect(typeof typeOnly).toBe('function');
+  });
+});
+
+// An edit by another writer that bypasses the kit: a plain Y.Doc that starts
+// from the engine's state, edits it, and sends back only its own changes.
+function remoteEdit(engine: { ydoc: Y.Doc }, edit: (doc: Y.Doc) => void): void {
+  const remote = new Y.Doc();
+  Y.applyUpdate(remote, Y.encodeStateAsUpdate(engine.ydoc));
+  const before = Y.encodeStateVector(remote);
+  edit(remote);
+  Y.applyUpdate(engine.ydoc, Y.encodeStateAsUpdate(remote, before), 'remote');
+  remote.destroy();
+}
+
+// An `lww` Field without a validator accepts any JSON value, so a nested Yjs
+// type is what makes its slot malformed.
+function notJson(): Y.Map<unknown> {
+  return new Y.Map<unknown>();
+}
+
+function remoteRecord(doc: Y.Doc, id: string): Y.Map<unknown> {
+  return doc.getMap<unknown>('rv:c:items').get(id) as Y.Map<unknown>;
+}
+
+describe('DocEngine read validation and Relayed_Data', () => {
+  it('a malformed root slot shows the last valid value, reported once per change', () => {
+    const { engine, snapshots } = setup();
+    const events: KitErrorEvent[] = [];
+    const off = engine.onError((e) => events.push(e));
+    engine.fields.title.set('Camp 7');
+
+    expect(() => remoteEdit(engine, (d) => d.getMap('rv:root').set('title', notJson()))).not.toThrow();
+    expect(engine.values().title).toBe('Camp 7');
+    expect(snapshots.at(-1)?.title).toBe('Camp 7');
+    expect(events).toEqual([{ kind: 'invalid-remote-data', path: 'title' }]);
+
+    // Reading the same state again reports nothing more.
+    engine.values();
+    engine.values();
+    expect(events).toHaveLength(1);
+
+    // A later change while the slot is still malformed reports it once more.
+    engine.fields.headcount.increment(1);
+    expect(events).toHaveLength(2);
+
+    // A valid write clears it and normal reads resume.
+    engine.fields.title.set('Camp 8');
+    expect(engine.values().title).toBe('Camp 8');
+    engine.fields.headcount.increment(1);
+    expect(events).toHaveLength(2);
+    expect(engine.ydoc.getMap('rv:root').get('title')).toBe('Camp 8');
+
+    off();
+    remoteEdit(engine, (d) => d.getMap('rv:root').set('title', notJson()));
+    expect(events).toHaveLength(2);
+  });
+
+  it('a slot that was never valid reads as the default', () => {
+    const engine = new DocEngine(allPolicies, { deviceId: 'device-a', clientId: 1 });
+    engines.push(engine);
+    const events: KitErrorEvent[] = [];
+    engine.onError((e) => events.push(e));
+
+    remoteEdit(engine, (d) => d.getMap('rv:f:headcount').set('someone', 'nope'));
+    expect(engine.values().headcount).toBe(0);
+    expect(events).toEqual([{ kind: 'invalid-remote-data', path: 'headcount' }]);
+  });
+
+  it('malformed record fields show their last valid values under the record field path', () => {
+    const { engine } = setup();
+    const rec = engine.collection('items').create({ label: 'Water', quantity: 3 });
+    const path = (name: string) => `items/${rec.id}/${name}`;
+    const events: KitErrorEvent[] = [];
+    engine.onError((e) => events.push(e));
+
+    remoteEdit(engine, (d) => {
+      remoteRecord(d, rec.id).set('label', notJson());
+      remoteRecord(d, rec.id).set('quantity', 'not a map');
+    });
+    expect(engine.values().items[rec.id]).toMatchObject({ label: 'Water', quantity: 3 });
+    expect(events).toEqual([
+      { kind: 'invalid-remote-data', path: path('label') },
+      { kind: 'invalid-remote-data', path: path('quantity') },
+    ]);
+    engine.values();
+    expect(events).toHaveLength(2);
+
+    rec.fields.label.set('Rice');
+    expect(engine.values().items[rec.id]).toMatchObject({ label: 'Rice', quantity: 3 });
+    expect(events.slice(2)).toEqual([{ kind: 'invalid-remote-data', path: path('quantity') }]);
+
+    // Current write behaviour: an op on a malformed container throws before any transaction.
+    expect(() => rec.fields.quantity.increment(1)).toThrow(TypeError);
+  });
+
+  it('a record entry that is not a Y.Map is skipped, reported and kept in the Replica', () => {
+    const { engine } = setup();
+    const rec = engine.collection('items').create();
+    const events: KitErrorEvent[] = [];
+    engine.onError((e) => events.push(e));
+
+    remoteEdit(engine, (d) => d.getMap('rv:c:items').set('bogus', 5));
+    expect(engine.collection('items').ids()).toEqual([rec.id]);
+    expect(Object.keys(engine.values().items)).toEqual([rec.id]);
+    expect(engine.collection('items').get('bogus')).toBeUndefined();
+    expect(events).toEqual([{ kind: 'invalid-remote-data', path: 'items/bogus' }]);
+    expect(engine.ydoc.getMap('rv:c:items').get('bogus')).toBe(5);
+  });
+
+  it('undeclared root and record keys are hidden from the App and relayed unchanged', () => {
+    const { engine, snapshots } = setup();
+    const rec = engine.collection('items').create();
+    const events: KitErrorEvent[] = [];
+    engine.onError((e) => events.push(e));
+
+    remoteEdit(engine, (d) => {
+      d.getMap('rv:root').set('future', 'x');
+      d.getMap('rv:other').set('k', 1);
+      remoteRecord(d, rec.id).set('extra', 'y');
+    });
+    engine.fields.title.set('After');
+
+    const rootKeys = ['title', 'headcount', 'alertLevel', 'zones', 'notes', 'events', 'lead', 'items'];
+    const recordKeys = ['label', 'quantity', 'urgency', 'done', 'tags', 'notes', 'deliveries', 'courier'];
+    for (const v of [engine.values(), snapshots.at(-1)]) {
+      expect(Object.keys(v ?? {})).toEqual(rootKeys);
+      expect(Object.keys(v?.items[rec.id] ?? {})).toEqual(recordKeys);
+    }
+    expect(events).toEqual([]);
+
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(engine.ydoc));
+    expect(copy.getMap('rv:root').get('future')).toBe('x');
+    expect(copy.getMap('rv:other').get('k')).toBe(1);
+    expect(remoteRecord(copy, rec.id).get('extra')).toBe('y');
+    copy.destroy();
+  });
+
+  it('a merged counter total beyond the safe range clamps and reports counter-overflow once', () => {
+    const a = setup('device-a', 1);
+    const b = setup('device-b', 2);
+    const events: KitErrorEvent[] = [];
+    a.engine.onError((e) => events.push(e));
+
+    a.engine.fields.headcount.increment(Number.MAX_SAFE_INTEGER);
+    b.engine.fields.headcount.increment(Number.MAX_SAFE_INTEGER);
+    expect(() => exchange(a.engine, b.engine)).not.toThrow();
+
+    expect(a.engine.values().headcount).toBe(Number.MAX_SAFE_INTEGER);
+    expect(b.engine.values().headcount).toBe(Number.MAX_SAFE_INTEGER);
+    a.engine.values();
+    expect(events).toEqual([{ kind: 'counter-overflow', path: 'headcount' }]);
+  });
+
+  it('a throwing onError listener does not break the engine or later edits', () => {
+    const rethrown: (() => void)[] = [];
+    vi.stubGlobal('queueMicrotask', (fn: () => void) => {
+      rethrown.push(fn);
+    });
+    try {
+      const { engine, updates } = setup();
+      engine.onError(() => {
+        throw new Error('listener bug');
+      });
+      const events: KitErrorEvent[] = [];
+      engine.onError((e) => events.push(e));
+
+      expect(() => remoteEdit(engine, (d) => d.getMap('rv:root').set('title', notJson()))).not.toThrow();
+      expect(events).toHaveLength(1);
+      expect(rethrown).toHaveLength(1);
+      expect(rethrown[0]).toThrow('listener bug');
+
+      const before = updates.length;
+      engine.fields.title.set('Fixed');
+      expect(engine.values().title).toBe('Fixed');
+      expect(updates).toHaveLength(before + 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

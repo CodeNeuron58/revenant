@@ -34,6 +34,25 @@
 //   storage and sync listen to). So subscribers see a change before any send
 //   of it (Req 4.6, 4.7). A transaction that changed nothing (no new structs,
 //   no deletions) notifies nobody.
+//
+// Read validation and Relayed_Data (design "Validation of reads"):
+// - Reads walk the schema, never the Y.Doc, so root keys and record keys
+//   the schema does not declare (Relayed_Data from another schema version)
+//   are skipped. They stay in the Replica untouched, so state exports and
+//   step 2 replies still carry them (Req 2.5, 2.7). They raise no event.
+// - When `policy.read` says a slot is malformed, the read shows the last
+//   valid value this engine read at that path (in memory only), or the
+//   default when it never read one, and reports `invalid-remote-data`
+//   (Req 2.6). A record entry that is not a `Y.Map` is skipped and reported
+//   with path `<collection>/<id>`.
+// - A merged counter total outside ±(2^53 − 1) reads as the nearest bound
+//   (the policy clamps) and reports `counter-overflow`.
+// - "Once per path and change": every transaction that changed the document
+//   starts a new change generation. An event fires at most once per
+//   (kind, path, generation), so repeated reads of the same state stay quiet,
+//   and it fires again on a later change while the path is still invalid.
+//   After a changed transaction the engine builds one snapshot when anyone
+//   subscribes or listens to `onError`, so each change is checked once.
 
 import * as Y from 'yjs';
 import type {
@@ -47,9 +66,12 @@ import type {
 } from './define-doc';
 import { PolicyOperationError, UnknownFieldError } from './errors';
 import { LOCAL } from './origins';
+import type { KitErrorEvent } from './sync-status';
 import {
   claimPolicy,
+  COUNTER_LIMIT,
   counterPolicy,
+  counterTotal,
   logPolicy,
   lwwPolicy,
   makeWriterKey,
@@ -300,6 +322,13 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   private readonly collections = new Map<string, CollectionInfo>();
   private readonly collectionHandles = new Map<string, CollectionHandle<S, CollectionName<S>>>();
   private readonly subscribers = new Set<(values: FieldValues<S>) => void>();
+  private readonly errorListeners = new Set<(event: KitErrorEvent) => void>();
+  /** Last valid value read per path, for showing in place of malformed data. In memory only. */
+  private readonly lastValid = new Map<string, unknown>();
+  /** `<kind> <path>` → the change generation in which that event last fired. */
+  private readonly reported = new Map<string, number>();
+  /** Incremented by every transaction that changed the document. */
+  private generation = 0;
   private readonly now: () => number;
   private readonly uuid: () => string;
 
@@ -337,7 +366,11 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     ) as FieldHandles<RootFieldSpecs<S>>;
 
     ydoc.on('afterTransaction', (tr: Y.Transaction) => {
-      if (this.subscribers.size === 0 || !changedDoc(tr)) return;
+      if (!changedDoc(tr)) return;
+      this.generation++;
+      if (this.subscribers.size === 0 && this.errorListeners.size === 0) return;
+      // Building the snapshot validates every slot, so `onError` hears about
+      // malformed data in this change even when nobody subscribes.
       const snapshot = this.values();
       for (const cb of [...this.subscribers]) {
         try {
@@ -466,8 +499,23 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     };
   }
 
+  /**
+   * Calls `cb` with each `KitErrorEvent` this engine reports: malformed
+   * remote data (`invalid-remote-data`) and merged counter totals outside the
+   * safe range (`counter-overflow`). Errors are reported, never thrown to the
+   * App. An event fires at most once per path and document change. Returns an
+   * unsubscribe function.
+   */
+  onError(cb: (event: KitErrorEvent) => void): () => void {
+    this.errorListeners.add(cb);
+    return () => {
+      this.errorListeners.delete(cb);
+    };
+  }
+
   destroy(): void {
     this.subscribers.clear();
+    this.errorListeners.clear();
     this.ydoc.destroy();
   }
 
@@ -522,15 +570,23 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
   private recordMap(c: CollectionInfo, id: string): Y.Map<unknown> | undefined {
     if (typeof id !== 'string' || id === '') return undefined;
     const record = c.map.get(id);
-    // TODO(5.3): a record slot that is not a Y.Map is malformed remote data;
-    // for now it is treated as absent (skipped in reads, unknown for writes).
+    // A record entry that is not a Y.Map is malformed remote data: it is
+    // treated as absent (skipped in reads, unknown for writes) and reported
+    // by `recordIds`.
     return record instanceof Y.Map ? (record as Y.Map<unknown>) : undefined;
   }
 
-  /** Ids of the well-formed records, ascending in UTF-16 code-unit order (the same on every Replica). */
+  /**
+   * Ids of the well-formed records, ascending in UTF-16 code-unit order (the
+   * same on every Replica). An entry that is not a `Y.Map` is left out and
+   * reported as `invalid-remote-data` with path `<collection>/<id>`.
+   */
   private recordIds(c: CollectionInfo): string[] {
     const ids: string[] = [];
-    for (const [id, record] of c.map.entries()) if (record instanceof Y.Map) ids.push(id);
+    for (const [id, record] of c.map.entries()) {
+      if (record instanceof Y.Map) ids.push(id);
+      else this.report('invalid-remote-data', `${c.name}/${id}`);
+    }
     return ids.sort();
   }
 
@@ -620,11 +676,50 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
     return Object.freeze({ id, fields }) as RecordHandle<unknown>;
   }
 
+  /**
+   * The validated value of one field. Malformed data reads as the last valid
+   * value seen at this path, or the default, and is reported; never throws.
+   */
   private readField(field: ResolvedField): unknown {
-    const r = field.policy.read(field.readSlot(), field.spec, field.path);
-    // TODO(5.3): on { ok: false }, use the last valid value cached for this
-    // path and emit `invalid-remote-data`. For now, show the default.
-    return r.ok ? r.value : emptyValue(field.spec);
+    const slot = field.readSlot();
+    const r = field.policy.read(slot, field.spec, field.path);
+    if (!r.ok) {
+      this.report('invalid-remote-data', field.path);
+      return this.lastValid.has(field.path) ? this.lastValid.get(field.path) : emptyValue(field.spec);
+    }
+    this.reported.delete(`invalid-remote-data ${field.path}`);
+    if (field.spec.policy === 'counter') {
+      // The policy already read the total clamped to the bound; only the
+      // report is left to the engine.
+      const t = counterTotal(slot, field.spec);
+      const limit = BigInt(COUNTER_LIMIT);
+      if (t.ok && (t.total > limit || t.total < -limit)) this.report('counter-overflow', field.path);
+      else this.reported.delete(`counter-overflow ${field.path}`);
+    }
+    this.lastValid.set(field.path, r.value);
+    return r.value;
+  }
+
+  /**
+   * Emits `{ kind, path }` to every `onError` listener, at most once per
+   * (kind, path) in each change generation. A throwing listener must not
+   * break the read or a Yjs transaction, so its error is rethrown from a
+   * microtask, as for subscribers.
+   */
+  private report(kind: 'invalid-remote-data' | 'counter-overflow', path: string): void {
+    const key = `${kind} ${path}`;
+    if (this.reported.get(key) === this.generation) return;
+    this.reported.set(key, this.generation);
+    const event: KitErrorEvent = Object.freeze({ kind, path });
+    for (const cb of [...this.errorListeners]) {
+      try {
+        cb(event);
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
+    }
   }
 
   // Built per write: Yjs may change `clientID` when it sees another client

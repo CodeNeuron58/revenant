@@ -139,7 +139,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `doc.conflicts()` lists every Conflict_Record across root fields and records
     - _Requirements: 1.8, 3.10, 4.8_
 
-  - [ ] 5.3 Add read validation and Relayed_Data handling
+  - [x] 5.3 Add read validation and Relayed_Data handling
     - `values()` and subscriber snapshots read only declared fields and collection fields; undeclared root and record keys are skipped and left in the Replica
     - When `policy.read` returns `{ ok: false }`, show the last valid value cached for that path (or the default) and emit `KitErrorEvent { kind: 'invalid-remote-data', path }` once per path and change through `onError`; never throw to the App
     - Clamp a merged counter outside the safe range and emit `counter-overflow`
