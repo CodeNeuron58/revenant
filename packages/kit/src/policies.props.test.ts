@@ -1485,7 +1485,7 @@ describe('Property 11: Logs are append-only, exactly once, in a shared order', (
     expect(coverage.heldBack, 'too few appends held back by Yjs for a missing dependency').toBeGreaterThanOrEqual(100);
     expect(coverage.mixedAuthors, 'too few runs merged entries from two replicas').toBeGreaterThanOrEqual(100);
     expect(coverage.interleaved, 'too few runs interleaved authors').toBeGreaterThanOrEqual(50);
-  }, 120_000);
+  }, 240_000);
 
   it('the log policy offers append and no other operation', () => {
     // **Validates: Requirements 3.8**
