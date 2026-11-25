@@ -132,6 +132,25 @@ describe('counter', () => {
     expect({ log: r.log.length, transactions, value: readQty(d) }).toEqual(before);
   });
 
+  it('Req 3.13: a non-safe-integer increment and a negative overflow throw CounterRangeError naming the field', () => {
+    const r = createReplicas(1);
+    const d = doc(r, 0);
+    counterPolicy.ops.increment(counterAt(d), r.ctx(0), -Number.MAX_SAFE_INTEGER); // total 2 − (2^53 − 1)
+    const transactions = countTransactions(d);
+    const before = { log: r.log.length, value: readQty(d) };
+    for (const n of [0.5, -(2 ** 53), -3]) {
+      let thrown: unknown;
+      try {
+        counterPolicy.ops.increment(counterAt(d), r.ctx(0), n);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(CounterRangeError);
+      expect((thrown as CounterRangeError).field).toBe('qty');
+    }
+    expect({ log: r.log.length, value: readQty(d), transactions: transactions() }).toEqual({ ...before, transactions: 0 });
+  });
+
   it('increments only this writer entry and treats malformed containers as invalid', () => {
     const r = createReplicas(1);
     const d = doc(r, 0);

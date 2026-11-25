@@ -64,7 +64,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Unit test that `defineDoc` throws for a schema with zero fields
     - _Requirements: 1.2, 1.7_
 
-- [ ] 4. Merge policies in `packages/kit/src/policies.ts`
+- [x] 4. Merge policies in `packages/kit/src/policies.ts`
   - [x] 4.1 Implement the policy interface and the `lww`, `counter` and `max` policies
     - `Policy<Spec, Value, Ops>` with `create`, `read` (shape check returning `{ ok: true, value } | { ok: false }`) and `ops`; `WriteCtx` with `deviceId`, `clientId`, `writerKey`, `now`, `uuid`
     - `lww`: value stored under the field key; `set(v)`
@@ -121,7 +121,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 3.1**
     - 2 to 8 raw replicas, all seven policies, any permutation with duplicates
 
-  - [ ]* 4.12 Write policy unit tests
+  - [x]* 4.12 Write policy unit tests
     - `src/policies.test.ts`: concurrent add and remove of one set member keeps it (3.6); a single claim wins with no Conflict_Record (3.14); a claim after a visible winner returns `already-claimed` and emits no update (3.15); counter range rejection (3.13); a text delete advances the local state vector
     - _Requirements: 3.6, 3.13, 3.14, 3.15_
 
