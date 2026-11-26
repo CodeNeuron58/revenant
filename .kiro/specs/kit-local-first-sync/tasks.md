@@ -172,7 +172,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Exports pass Relayed_Data through unchanged
     - _Requirements: 2.7, 5.8, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9_
 
-  - [ ]* 6.2 Write property test for the state-summary exchange
+  - [x]* 6.2 Write property test for the state-summary exchange
     - **Property 23: State summaries drive an exact, idempotent exchange**
     - **Validates: Requirements 8.4, 8.5, 8.11**
     - `src/update-channel.props.test.ts`, fixed seed
