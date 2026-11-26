@@ -9,7 +9,20 @@ import { defineDoc, f, type DocDefinition, type FieldSpec, type SchemaInput } fr
 import { DocEngine } from './doc-engine';
 import { CounterRangeError, PolicyOperationError, UnknownFieldError } from './errors';
 import { LOCAL } from './origins';
-import { COUNTER_LIMIT, makeWriterKey } from './policies';
+import {
+  claimPolicy,
+  COUNTER_LIMIT,
+  counterPolicy,
+  logPolicy,
+  lwwPolicy,
+  makeWriterKey,
+  maxPolicy,
+  setPolicy,
+  textPolicy,
+  type ReadResult,
+} from './policies';
+import type { KitErrorEvent } from './sync-status';
+import { createUpdateChannel } from './update-channel';
 
 // ---------------------------------------------------------------------------
 // The all-policies fixture, as plain tables
@@ -1117,4 +1130,617 @@ describe('Property 4: Locally originated updates carry only schema data', () => 
       }
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// Property 5 helpers: a raw remote writer R that adds foreign data, breaks
+// declared slots, and makes valid changes the way the kit writes them
+// ---------------------------------------------------------------------------
+
+type DynRead = (slot: unknown, spec: FieldSpec, field?: string) => ReadResult<unknown>;
+
+/** Each policy's own `read`: the model of what a declared slot shows. */
+const READ: Readonly<Record<Policy, DynRead>> = {
+  lww: lwwPolicy.read as unknown as DynRead,
+  counter: counterPolicy.read as unknown as DynRead,
+  max: maxPolicy.read as unknown as DynRead,
+  set: setPolicy.read as unknown as DynRead,
+  text: textPolicy.read as unknown as DynRead,
+  log: logPolicy.read as unknown as DynRead,
+  claim: claimPolicy.read as unknown as DynRead,
+};
+
+type FieldDefs5 = Readonly<Record<string, { readonly name: string; readonly spec: FieldSpec }>>;
+const specsOf = (defs: FieldDefs5): ReadonlyMap<string, FieldSpec> =>
+  new Map(Object.values(defs).map((fd) => [fd.name, fd.spec]));
+const ROOT_SPECS = specsOf(allPolicies.fields as unknown as FieldDefs5);
+const RECORD_SPECS = specsOf(allPolicies.collections.items.fields as unknown as FieldDefs5);
+
+/** What a never-read malformed path shows: the Field's default. */
+function defaultOf(spec: FieldSpec): unknown {
+  switch (spec.policy) {
+    case 'lww':
+    case 'counter':
+    case 'max':
+      return spec.default;
+    case 'set':
+      return new Set();
+    case 'text':
+      return '';
+    case 'log':
+      return [];
+    case 'claim':
+      return { winner: null, conflict: null };
+  }
+}
+
+/** A root field's slot in a raw Y.Doc, by the engine layout. */
+function rootSlot(doc: Y.Doc, name: string): unknown {
+  switch (ROOT_FIELDS[name]) {
+    case 'lww':
+      return doc.getMap<unknown>('rv:root').get(name);
+    case 'text':
+      return doc.getText(`rv:text:${name}`);
+    case 'log':
+      return doc.getArray<unknown>(`rv:log:${name}`);
+    default:
+      return doc.getMap<unknown>(`rv:f:${name}`);
+  }
+}
+
+/** Root types the schema does not use, each with the one Yjs type R writes it as. */
+const FOREIGN_ROOT_TYPES = {
+  'rv:f:future': 'map',
+  'rv:other': 'map',
+  'rv:c:ghosts': 'map', // an undeclared collection
+  'rv:f:title': 'map', // title is lww, so it lives in rv:root, not here
+  'future:x': 'array',
+  'rv:log:old': 'array',
+  'rv:log:notes': 'array', // notes is text, not log
+  'rv:text:old': 'text',
+  'rv:text:title': 'text',
+} as const;
+type ForeignRootType = keyof typeof FOREIGN_ROOT_TYPES;
+
+function foreignRoot(doc: Y.Doc, name: ForeignRootType): Y.Map<unknown> | Y.Array<unknown> | Y.Text {
+  const kind = FOREIGN_ROOT_TYPES[name];
+  return kind === 'map' ? doc.getMap<unknown>(name) : kind === 'array' ? doc.getArray<unknown>(name) : doc.getText(name);
+}
+
+const jsonArb: fc.Arbitrary<unknown> = fc.oneof(
+  textArb,
+  smallIntArb,
+  fc.boolean(),
+  fc.constant(null),
+  fc.array(fc.nat(9), { maxLength: 3 }),
+  fc.dictionary(fc.constantFrom('a', 'b'), fc.nat(9), { maxKeys: 2, noNullPrototype: true }),
+);
+
+/** An undeclared value: plain JSON or a nested Yjs type. */
+const foreignValueArb = fc.oneof(
+  fc.record({ t: fc.constant('json' as const), v: jsonArb }),
+  fc.record({
+    t: fc.constant('ymap' as const),
+    entries: fc.dictionary(fc.constantFrom('a', 'b', 'c'), jsonArb, { maxKeys: 3, noNullPrototype: true }),
+  }),
+  fc.record({ t: fc.constant('yarray' as const), items: fc.array(jsonArb, { maxLength: 3 }) }),
+);
+type ForeignValue = typeof foreignValueArb extends fc.Arbitrary<infer T> ? T : never;
+
+function foreign(v: ForeignValue): unknown {
+  switch (v.t) {
+    case 'json':
+      return v.v;
+    case 'ymap': {
+      const m = new Y.Map<unknown>();
+      for (const [k, x] of Object.entries(v.entries)) m.set(k, x);
+      return m;
+    }
+    case 'yarray': {
+      const a = new Y.Array<unknown>();
+      a.push(v.items);
+      return a;
+    }
+  }
+}
+
+/** Arguments for one valid change, written the way the kit would write it. */
+const validArgsArb = fc.record({ n: smallIntArb, s: textArb, m: zoneArb, alt: fc.boolean() });
+type ValidArgs = typeof validArgsArb extends fc.Arbitrary<infer T> ? T : never;
+
+const MALFORMABLE_ROOT = ['title', 'headcount', 'alertLevel', 'zones'] as const;
+
+const remoteChangeArb = fc.oneof(
+  { arbitrary: fc.record({ k: fc.constant('rootKey' as const), key: undeclaredRootKeyArb, v: foreignValueArb }), weight: 1 },
+  {
+    arbitrary: fc.record({
+      k: fc.constant('rootType' as const),
+      name: fc.constantFrom(...(Object.keys(FOREIGN_ROOT_TYPES) as ForeignRootType[])),
+      key: fc.constantFrom('a', 'b', 'c'),
+      v: jsonArb,
+    }),
+    weight: 1,
+  },
+  {
+    arbitrary: fc.record({ k: fc.constant('recordKey' as const), r: fc.nat(), key: undeclaredRecordFieldArb, v: foreignValueArb }),
+    weight: 2,
+  },
+  {
+    arbitrary: fc.record({ k: fc.constant('malformedRoot' as const), field: fc.constantFrom(...MALFORMABLE_ROOT), variant: fc.nat(3) }),
+    weight: 1,
+  },
+  {
+    arbitrary: fc.record({
+      k: fc.constant('malformedField' as const),
+      r: fc.nat(),
+      field: fc.constantFrom(...RECORD_NAMES),
+      variant: fc.nat(3),
+    }),
+    weight: 2,
+  },
+  { arbitrary: fc.record({ k: fc.constant('malformedRecord' as const), r: fc.nat(), variant: fc.nat(3) }), weight: 1 },
+  {
+    arbitrary: fc.record({ k: fc.constant('validRoot' as const), field: fc.constantFrom(...ROOT_NAMES), a: validArgsArb }),
+    weight: 2,
+  },
+  {
+    arbitrary: fc.record({
+      k: fc.constant('validField' as const),
+      r: fc.nat(),
+      field: fc.constantFrom(...RECORD_NAMES),
+      a: validArgsArb,
+    }),
+    weight: 2,
+  },
+  {
+    arbitrary: fc.record({
+      k: fc.constant('newRecord' as const),
+      label: fc.option(textArb, { nil: undefined }),
+      broken: fc.option(fc.constantFrom(...RECORD_NAMES), { nil: undefined }),
+      variant: fc.nat(3),
+      extra: fc.option(fc.record({ key: undeclaredRecordFieldArb, v: foreignValueArb }), { nil: undefined }),
+    }),
+    weight: 1,
+  },
+);
+type RemoteChange = typeof remoteChangeArb extends fc.Arbitrary<infer T> ? T : never;
+
+/** Entries of the wrong type for a map-backed slot. Each makes the whole Field malformed. */
+const BAD_ENTRIES = {
+  counter: [1.5, 'x', true, 2 ** 60],
+  maxNumber: ['high', true, null, [1]],
+  maxBool: [1, 'yes', null, { on: true }],
+  set: ['junk', { m: 5, on: true }, { m: 'north' }, { m: 'north', on: 'yes' }],
+} as const;
+
+/** A replacement for a record Field's slot that its policy cannot read. */
+function badSlot(policy: Policy, variant: number): unknown {
+  const options: Record<Policy, readonly (() => unknown)[]> = {
+    // null is valid JSON for lww, so only non-JSON values here.
+    lww: [() => new Y.Map(), () => new Y.Array(), () => new Uint8Array([1, 2, 3]), () => new Y.Text('x')],
+    text: [() => 'x', () => new Y.Map(), () => null, () => 3], // an empty Y.Map has no `t`
+    log: [() => new Y.Map(), () => 'x', () => [1, 2], () => null],
+    counter: [() => 7, () => 'x', () => new Y.Array(), () => null],
+    max: [() => 7, () => 'x', () => new Y.Array(), () => null],
+    set: [() => 7, () => 'x', () => new Y.Array(), () => null],
+    claim: [() => 7, () => 'x', () => new Y.Array(), () => null],
+  };
+  return options[policy][variant % 4]!();
+}
+
+function badEntryKind(field: string, policy: Policy): keyof typeof BAD_ENTRIES | undefined {
+  if (policy === 'counter') return 'counter';
+  if (policy === 'set') return 'set';
+  if (policy === 'max') return field === 'done' ? 'maxBool' : 'maxNumber';
+  return undefined;
+}
+
+interface Remote {
+  readonly doc: Y.Doc;
+  readonly writerKey: string;
+  next: number;
+  /** Change kinds that wrote something. */
+  readonly wrote: Set<string>;
+  readonly rootKeys: Set<string>;
+  readonly rootTypes: Set<ForeignRootType>;
+  readonly recordKeys: { readonly id: string; readonly key: string }[];
+}
+
+function newRemote(doc: Y.Doc): Remote {
+  return {
+    doc,
+    writerKey: makeWriterKey('device-r', doc.clientID),
+    next: 0,
+    wrote: new Set(),
+    rootKeys: new Set(),
+    rootTypes: new Set(),
+    recordKeys: [],
+  };
+}
+
+const remoteItems = (doc: Y.Doc) => doc.getMap<unknown>('rv:c:items');
+
+/** Ids of R's record entries that are `Y.Map`s, sorted. */
+function remoteIds(doc: Y.Doc): string[] {
+  return [...remoteItems(doc).entries()]
+    .filter(([, v]) => v instanceof Y.Map)
+    .map(([id]) => id)
+    .sort();
+}
+
+function pickRecord(rm: Remote, r: number): { readonly id: string; readonly rec: Y.Map<unknown> } | undefined {
+  const ids = remoteIds(rm.doc);
+  if (ids.length === 0) return undefined;
+  const id = ids[r % ids.length]!;
+  return { id, rec: remoteItems(rm.doc).get(id) as Y.Map<unknown> };
+}
+
+function breakRecordField(rm: Remote, rec: Y.Map<unknown>, field: string, variant: number): void {
+  const policy = RECORD_FIELDS[field]!;
+  const kind = badEntryKind(field, policy);
+  const container = rec.get(field);
+  if (kind !== undefined && variant >= 2 && container instanceof Y.Map) {
+    container.set(`evil-${rm.next++}`, BAD_ENTRIES[kind][variant]);
+  } else {
+    rec.set(field, badSlot(policy, variant));
+  }
+}
+
+/** One valid change to a map-backed or list-backed slot. Returns false when the slot cannot take it. */
+function validChange(rm: Remote, policy: Policy, field: string, slot: unknown, a: ValidArgs): boolean {
+  const k = rm.next++;
+  switch (policy) {
+    case 'counter': {
+      if (!(slot instanceof Y.Map)) return false;
+      const own: unknown = slot.get(rm.writerKey) ?? 0;
+      if (!Number.isSafeInteger(own)) return false;
+      slot.set(rm.writerKey, (own as number) + a.n);
+      return true;
+    }
+    case 'max':
+      if (!(slot instanceof Y.Map)) return false;
+      slot.set(rm.writerKey, field === 'done' ? a.n % 2 === 0 : Math.abs(a.n) % 20);
+      return true;
+    case 'set': {
+      if (!(slot instanceof Y.Map)) return false;
+      if (!a.alt) {
+        slot.set(`tag-r-${k}`, { m: a.m, on: true });
+        return true;
+      }
+      // Remove: turn off every tag of the member R observes.
+      for (const [tag, v] of [...slot.entries()]) {
+        const e = v as { m?: unknown; on?: unknown } | null;
+        if (typeof e === 'object' && e !== null && e.on === true && e.m === a.m) slot.set(tag, { m: a.m, on: false });
+      }
+      return true;
+    }
+    case 'log': {
+      if (!(slot instanceof Y.Array)) return false;
+      const value = field === 'events' ? { kind: a.s } : { qty: Math.abs(a.n) % 50, note: a.s };
+      // `alt` appends an entry the policy skips; the Field stays valid.
+      slot.push([a.alt ? 'junk' : { id: `log-r-${k}`, at: 5000 + k, by: 'device-r', value }]);
+      return true;
+    }
+    case 'claim':
+      if (!(slot instanceof Y.Map)) return false;
+      // `alt` writes a claim entry the policy ignores; the Field stays valid.
+      slot.set(`claim-r-${k}`, a.alt ? { deviceId: '', at: 1 } : { deviceId: 'device-r', at: 500 + Math.abs(a.n) });
+      return true;
+    case 'text': {
+      const text = slot instanceof Y.Map ? (slot as Y.Map<unknown>).get('t') : slot;
+      if (!(text instanceof Y.Text)) return false;
+      text.insert(Math.abs(a.n) % (text.length + 1), a.s);
+      return true;
+    }
+    case 'lww':
+      return false; // written by the caller, which knows the parent map
+  }
+}
+
+function applyRemoteChange(rm: Remote, ch: RemoteChange): void {
+  const doc = rm.doc;
+  switch (ch.k) {
+    case 'rootKey':
+      doc.getMap<unknown>('rv:root').set(ch.key, foreign(ch.v));
+      rm.rootKeys.add(ch.key);
+      rm.wrote.add('undeclared-root-key');
+      return;
+    case 'rootType': {
+      const t = foreignRoot(doc, ch.name);
+      if (t instanceof Y.Map) t.set(ch.key, ch.v);
+      else if (t instanceof Y.Array) t.push([ch.v]);
+      else (t as Y.Text).insert(0, JSON.stringify(ch.v));
+      rm.rootTypes.add(ch.name);
+      rm.wrote.add('undeclared-root-type');
+      return;
+    }
+    case 'recordKey': {
+      const target = pickRecord(rm, ch.r);
+      if (target === undefined) return;
+      target.rec.set(ch.key, foreign(ch.v));
+      rm.recordKeys.push({ id: target.id, key: ch.key });
+      rm.wrote.add('undeclared-record-key');
+      return;
+    }
+    case 'malformedRoot': {
+      if (ch.field === 'title') {
+        doc.getMap<unknown>('rv:root').set('title', badSlot('lww', ch.variant));
+      } else {
+        const kind = badEntryKind(ch.field, ROOT_FIELDS[ch.field]!)!;
+        doc.getMap<unknown>(`rv:f:${ch.field}`).set(`evil-${rm.next++}`, BAD_ENTRIES[kind][ch.variant]);
+      }
+      rm.wrote.add('malformed');
+      return;
+    }
+    case 'malformedField': {
+      const target = pickRecord(rm, ch.r);
+      if (target === undefined) return;
+      breakRecordField(rm, target.rec, ch.field, ch.variant);
+      rm.wrote.add('malformed');
+      return;
+    }
+    case 'malformedRecord': {
+      const target = pickRecord(rm, ch.r);
+      if (target === undefined) return;
+      const bad: readonly (() => unknown)[] = [() => 'gone', () => 42, () => new Y.Array(), () => null];
+      remoteItems(doc).set(target.id, bad[ch.variant % 4]!());
+      rm.wrote.add('malformed');
+      return;
+    }
+    case 'validRoot': {
+      const policy = ROOT_FIELDS[ch.field]!;
+      if (policy === 'lww') doc.getMap<unknown>('rv:root').set(ch.field, ch.a.s);
+      else if (!validChange(rm, policy, ch.field, rootSlot(doc, ch.field), ch.a)) return;
+      rm.wrote.add('valid');
+      return;
+    }
+    case 'validField': {
+      const target = pickRecord(rm, ch.r);
+      if (target === undefined) return;
+      const policy = RECORD_FIELDS[ch.field]!;
+      if (policy === 'lww') target.rec.set(ch.field, ch.a.s);
+      else if (!validChange(rm, policy, ch.field, target.rec.get(ch.field), ch.a)) return;
+      rm.wrote.add('valid');
+      return;
+    }
+    case 'newRecord': {
+      // Created the way `create()` lays a record out, under an id R made.
+      const id = `r-uuid-${rm.next++}`;
+      const rec = new Y.Map<unknown>();
+      remoteItems(doc).set(id, rec);
+      for (const name of RECORD_NAMES) {
+        switch (RECORD_FIELDS[name]) {
+          case 'lww':
+            if (ch.label !== undefined) rec.set(name, ch.label);
+            break;
+          case 'text': {
+            const m = new Y.Map<unknown>();
+            rec.set(name, m);
+            m.set('t', new Y.Text());
+            break;
+          }
+          case 'log':
+            rec.set(name, new Y.Array<unknown>());
+            break;
+          default:
+            rec.set(name, new Y.Map<unknown>());
+        }
+      }
+      rm.wrote.add('valid');
+      if (ch.broken !== undefined) {
+        breakRecordField(rm, rec, ch.broken, ch.variant);
+        rm.wrote.add('malformed');
+      }
+      if (ch.extra !== undefined) {
+        rec.set(ch.extra.key, foreign(ch.extra.v));
+        rm.recordKeys.push({ id, key: ch.extra.key });
+        rm.wrote.add('undeclared-record-key');
+      }
+      return;
+    }
+  }
+}
+
+interface Expectation {
+  readonly values: Record<string, unknown>;
+  /** Every declared path the policies cannot read, and every record entry that is not a Y.Map. */
+  readonly invalidPaths: readonly string[];
+  readonly recordIds: readonly string[];
+  readonly lastValidFallbacks: number;
+  readonly defaultFallbacks: number;
+}
+
+/**
+ * The model: each declared slot of `doc` read through its own policy. A slot
+ * the policy rejects shows `previous` at that path when there is one (the
+ * value the engine showed just before), else the Field's default.
+ */
+function expectFrom(doc: Y.Doc, previous: Record<string, unknown> | undefined): Expectation {
+  const invalidPaths: string[] = [];
+  let lastValidFallbacks = 0;
+  let defaultFallbacks = 0;
+  const show = (path: string, spec: FieldSpec, slot: unknown, prev: { readonly value: unknown } | undefined): unknown => {
+    const res = READ[spec.policy as Policy](slot, spec, path);
+    if (res.ok) return res.value;
+    invalidPaths.push(path);
+    if (prev !== undefined) {
+      lastValidFallbacks++;
+      return prev.value;
+    }
+    defaultFallbacks++;
+    return defaultOf(spec);
+  };
+
+  const values = Object.create(null) as Record<string, unknown>;
+  for (const [name, spec] of ROOT_SPECS) {
+    values[name] = show(name, spec, rootSlot(doc, name), previous === undefined ? undefined : { value: previous[name] });
+  }
+  const prevItems = previous?.['items'] as Readonly<Record<string, Record<string, unknown>>> | undefined;
+  const items = Object.create(null) as Record<string, unknown>;
+  const recordIds: string[] = [];
+  for (const [id, rec] of remoteItems(doc).entries()) {
+    if (!(rec instanceof Y.Map)) {
+      invalidPaths.push(`items/${id}`);
+      continue;
+    }
+    recordIds.push(id);
+    const prevRec = prevItems !== undefined && Object.hasOwn(prevItems, id) ? prevItems[id] : undefined;
+    const out: Record<string, unknown> = {};
+    for (const [name, spec] of RECORD_SPECS) {
+      out[name] = show(`items/${id}/${name}`, spec, rec.get(name), prevRec === undefined ? undefined : { value: prevRec[name] });
+    }
+    items[id] = out;
+  }
+  values['items'] = items;
+  return { values, invalidPaths, recordIds: recordIds.sort(), lastValidFallbacks, defaultFallbacks };
+}
+
+/** Only declared keys: every root field plus `items`, and every record field in each well-formed record. */
+function checkShape(label: string, v: unknown, ids: readonly string[]): void {
+  const snap = v as Record<string, unknown>;
+  expect(Object.keys(snap).sort(), label).toEqual([...ROOT_NAMES, 'items'].sort());
+  const items = snap['items'] as Record<string, Record<string, unknown>>;
+  expect(Object.keys(items).sort(), label).toEqual([...ids]);
+  for (const id of ids) expect(Object.keys(items[id]!).sort(), `${label} ${id}`).toEqual([...RECORD_NAMES].sort());
+}
+
+const bytesEqual5 = (x: Uint8Array, y: Uint8Array): boolean => x.length === y.length && x.every((b, i) => b === y[i]);
+
+const plain = (v: unknown): unknown => (v instanceof Y.AbstractType ? (v as Y.AbstractType<unknown>).toJSON() : v);
+
+// Feature: kit-local-first-sync, Property 5: Foreign and malformed remote data is hidden
+describe('Property 5: Foreign and malformed remote data is hidden', () => {
+  it('hides undeclared keys, shows the last valid value for malformed slots, reflects valid changes and relays foreign data', () => {
+    // **Validates: Requirements 2.5, 2.6, 2.7**
+    //
+    // A builds a valid history. R, a raw Y.Doc, starts from A's full state
+    // and writes undeclared root keys, undeclared root types, undeclared
+    // record keys, malformed declared slots or record entries, and valid
+    // changes in the kit's own layout. R's diff reaches A through
+    // `channel.applyUpdate`. The model reads each declared slot of R's final
+    // state through its policy; A's state equals R's after the diff.
+    const runs = new Map<string, number>();
+    fc.assert(
+      fc.property(
+        fc.array(editArb, { maxLength: 25 }),
+        fc.array(remoteChangeArb, { minLength: 1, maxLength: 10 }),
+        (edits, changes) => {
+          const a = newEngine();
+          const aBinding = createUpdateChannel(a);
+          const r = new Y.Doc();
+          r.clientID = 2;
+          const c = new DocEngine(allPolicies, { deviceId: 'device-c', clientId: 3, now: () => 1, uuid: () => 'c-uuid' });
+          try {
+            for (const e of edits) applyEdit(a, e);
+            Y.applyUpdate(r, aBinding.channel.exportUpdates());
+            const rBefore = Y.encodeStateVector(r);
+            const rm = newRemote(r);
+            for (const ch of changes) r.transact(() => applyRemoteChange(rm, ch));
+            const diff = Y.encodeStateAsUpdate(r, rBefore);
+
+            // What A shows just before the update: every path valid, so this
+            // is the last valid value at each path.
+            const before = a.values() as unknown as Record<string, unknown>;
+            const events: KitErrorEvent[] = [];
+            let latest: unknown;
+            let notified = 0;
+            const unsubscribe = a.subscribe((v) => {
+              latest = v;
+              notified++;
+            });
+            const offError = a.onError((e) => void events.push(e));
+
+            expect(() => aBinding.channel.applyUpdate(diff)).not.toThrow();
+
+            const exp = expectFrom(r, before);
+            const now = a.values();
+            checkShape('values()', now, exp.recordIds);
+            expect(now).toEqual(exp.values);
+            // R's changes only ever add structs, so "changed" means its clock moved.
+            const changed = !bytesEqual5(Y.encodeStateVector(r), rBefore);
+            expect(notified).toBe(changed ? 1 : 0);
+            if (changed) {
+              checkShape('subscriber snapshot', latest, exp.recordIds);
+              expect(latest).toEqual(exp.values);
+            }
+
+            // One `invalid-remote-data` per newly malformed path, none for
+            // undeclared keys.
+            expect(events.every((e) => e.kind === 'invalid-remote-data')).toBe(true);
+            expect(events.map((e) => ('path' in e ? e.path : '')).sort()).toEqual([...exp.invalidPaths].sort());
+
+            // Relayed_Data: A's full export to an empty third Replica C.
+            createUpdateChannel(c).channel.applyUpdate(aBinding.channel.exportUpdates());
+            const cRoot = c.ydoc.getMap<unknown>('rv:root');
+            const rRoot = r.getMap<unknown>('rv:root');
+            for (const key of rm.rootKeys) {
+              expect(cRoot.has(key), `rv:root ${key}`).toBe(true);
+              expect(plain(cRoot.get(key)), `rv:root ${key}`).toEqual(plain(rRoot.get(key)));
+            }
+            for (const name of rm.rootTypes) {
+              expect(plain(foreignRoot(c.ydoc, name)), name).toEqual(plain(foreignRoot(r, name)));
+            }
+            let relayedRecordKeys = 0;
+            for (const { id, key } of rm.recordKeys) {
+              const rRec = remoteItems(r).get(id);
+              if (!(rRec instanceof Y.Map)) continue; // R later replaced the whole record
+              const cRec = remoteItems(c.ydoc).get(id);
+              expect(cRec, `record ${id}`).toBeInstanceOf(Y.Map);
+              expect((cRec as Y.Map<unknown>).has(key), `record ${id} key ${key}`).toBe(true);
+              expect(plain((cRec as Y.Map<unknown>).get(key)), `record ${id} key ${key}`).toEqual(plain(rRec.get(key)));
+              relayedRecordKeys++;
+            }
+            // C hides it too; C never read a valid value, so malformed paths show defaults.
+            const cExp = expectFrom(r, undefined);
+            const cNow = c.values();
+            checkShape('C values()', cNow, cExp.recordIds);
+            expect(cNow).toEqual(cExp.values);
+
+            // A second, unrelated edit on A raises nothing more for those paths.
+            a.fields.events.append({ kind: 'after' });
+            a.values();
+            expect(events).toHaveLength(exp.invalidPaths.length);
+            unsubscribe();
+            offError();
+
+            const seen = new Set<string>(rm.wrote);
+            const paths = exp.invalidPaths.map((p) => p.split('/').length);
+            if (exp.invalidPaths.length > 0 && rm.wrote.has('valid')) seen.add('mixed');
+            if (paths.includes(1)) seen.add('malformed:root-field');
+            if (paths.includes(3)) seen.add('malformed:record-field');
+            if (paths.includes(2)) seen.add('malformed:record-entry');
+            if (exp.lastValidFallbacks > 0) seen.add('fallback:last-valid');
+            if (exp.defaultFallbacks > 0) seen.add('fallback:default');
+            if (relayedRecordKeys > 0) seen.add('relayed:record-key');
+            for (const l of seen) runs.set(l, (runs.get(l) ?? 0) + 1);
+          } finally {
+            a.destroy();
+            c.destroy();
+            r.destroy();
+          }
+        },
+      ),
+      { seed: 0x2026_1055, numRuns: 200 },
+    );
+
+    // Runs that exercised each case. Floors are about half the counts
+    // measured for this seed (shown after each floor).
+    const floors: Readonly<Record<string, number>> = {
+      'undeclared-root-key': 29, // 58
+      'undeclared-root-type': 32, // 64
+      'undeclared-record-key': 46, // 92
+      malformed: 64, // 128
+      valid: 74, // 149
+      mixed: 54, // 108
+      'malformed:root-field': 27, // 54
+      'malformed:record-field': 39, // 78
+      'malformed:record-entry': 21, // 42
+      'fallback:last-valid': 38, // 76
+      'fallback:default': 23, // 47
+      'relayed:record-key': 39, // 78
+    };
+    for (const [label, floor] of Object.entries(floors)) {
+      expect(runs.get(label) ?? 0, label).toBeGreaterThanOrEqual(floor);
+    }
+  }, 240_000);
 });

@@ -154,7 +154,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Property 4: Locally originated updates carry only schema data**
     - **Validates: Requirements 2.4**
 
-  - [ ]* 5.6 Write property test for foreign and malformed remote data
+  - [x]* 5.6 Write property test for foreign and malformed remote data
     - **Property 5: Foreign and malformed remote data is hidden**
     - **Validates: Requirements 2.5, 2.6, 2.7**
     - Uses the Update_Channel from task 6.1 to export to a third Replica
