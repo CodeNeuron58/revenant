@@ -205,7 +205,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `ConnectionState`, `StorageFailure`, `SyncStatus`, `KitErrorEvent` types; a hub that holds the current status, compares new values structurally, and notifies subscribers synchronously only on a change
     - _Requirements: 7.1, 7.2_
 
-  - [ ]* 8.2 Write property test for status publication
+  - [x]* 8.2 Write property test for status publication
     - **Property 21: Every status change is published**
     - **Validates: Requirements 7.2**
     - `src/sync-status.props.test.ts`, fixed seed
