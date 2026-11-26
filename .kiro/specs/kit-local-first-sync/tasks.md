@@ -183,7 +183,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Compare `applyUpdate` with `applyRemote` on identical Replicas
 
 - [ ] 7. UnsentTracker (depends on the server contract from task 2.1)
-  - [ ] 7.1 Implement `src/unsent-tracker.ts`
+  - [x] 7.1 Implement `src/unsent-tracker.ts`
     - `pending: Map<clientId, number[]>` of end clocks; on `afterTransaction` with origin `LOCAL` push `after[clientId]` when it advanced; ignore every other origin
     - `onServerStepOne(sv)` replaces `serverSV`; `onServerUpdate(update)` raises `serverSV` from `Y.parseUpdateMeta(update).to`; `confirm()` removes covered entries permanently, keeps the count at zero or above, and sets `lastSyncAt` when anything was removed
     - `onDisconnect()` clears `serverSV` and keeps `pending`
