@@ -1,5 +1,7 @@
 // Error classes the kit throws. Each one is raised synchronously, before any
-// transaction starts, so a rejected call leaves the document unchanged.
+// transaction starts, so a rejected call leaves the document unchanged. The
+// one exception is InvalidUpdateError for bytes that decode but fail while Yjs
+// applies them: Yjs has no rollback, so part of that update may remain.
 
 /** Thrown by `defineDoc` when a schema is invalid or declares no Fields (Req 1.3, 1.7, 1.9). */
 export class SchemaError extends Error {
