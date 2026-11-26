@@ -708,3 +708,28 @@ describe('DocEngine read validation and Relayed_Data', () => {
     }
   });
 });
+
+describe('DocEngine values() with reserved names', () => {
+  it('a collection named __proto__ with one record is an own key of values() and leaves the prototype alone', () => {
+    const schema = defineDoc({
+      name: 'proto-names',
+      fields: { title: f.lww('') },
+      collections: { ['__proto__']: { fields: { qty: f.counter(0) } } },
+    });
+    const engine = new DocEngine(schema, { deviceId: 'device-a', clientId: 1 });
+    engines.push(engine);
+    const loose = engine as unknown as { collection(name: string): { create(): { readonly id: string } } };
+    const rec = loose.collection('__proto__').create();
+
+    const values = engine.values() as unknown as Record<string, unknown>;
+    expect(Object.getPrototypeOf(values)).toBeNull();
+    expect(Object.hasOwn(values, '__proto__')).toBe(true);
+    expect(Object.keys(values)).toEqual(['title', '__proto__']);
+
+    const records = values['__proto__'] as Record<string, unknown>;
+    expect(Object.getPrototypeOf(records)).toBeNull();
+    expect(Object.keys(records)).toEqual([rec.id]);
+    expect(records[rec.id]).toEqual({ qty: 0 });
+    expect(Object.isFrozen(values) && Object.isFrozen(records)).toBe(true);
+  });
+});

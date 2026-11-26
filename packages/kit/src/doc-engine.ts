@@ -459,11 +459,12 @@ export class DocEngine<S extends SchemaInput = SchemaInput> {
    * collection: `{ ...rootFields, [collection]: { [id]: recordValues } }`.
    */
   values(): FieldValues<S> {
-    const out: Record<string, unknown> = Object.fromEntries(
-      [...this.root.values()].map((f) => [f.path, this.readField(f)]),
-    );
+    // Null-prototype objects: a collection or record id named `__proto__`
+    // becomes an own key instead of changing the object's prototype.
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const f of this.root.values()) out[f.path] = this.readField(f);
     for (const c of this.collections.values()) {
-      const records: Record<string, unknown> = {};
+      const records = Object.create(null) as Record<string, unknown>;
       for (const id of this.recordIds(c)) {
         const record = this.recordMap(c, id);
         if (record === undefined) continue;
