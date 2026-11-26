@@ -647,7 +647,7 @@ For any seed, Replica count from 2 to 8 and operation count from 1 to 500, two r
 | Undeclared remote key (Relayed_Data) | No event | Hidden from the App, kept in the Replica and relayed unchanged (Req 2.5, 2.7) |
 | Edit on a Field whose stored data is malformed | `KitErrorEvent invalid-remote-data` on every skipped edit; `claim()` returns `{ ok: false, reason: 'invalid-data' }` | Nothing written, no throw; the container is never repaired, so a newer schema's data survives. A bad argument still throws. |
 | Undecodable or unappliable server message | `KitErrorEvent rejected-remote-update` | Message dropped, values unchanged (Req 5.10) |
-| Invalid bytes to the Update_Channel | `InvalidUpdateError` / `InvalidStateSummaryError` thrown | Nothing changes (Req 8.7, 8.9) |
+| Invalid bytes to the Update_Channel | `InvalidUpdateError` / `InvalidStateSummaryError` thrown | Nothing changes (Req 8.7, 8.9). Exception: bytes that decode but fail while Yjs applies them also raise `InvalidUpdateError`, and the document may then hold part of that update, because Yjs has no rollback. |
 | IndexedDB unavailable, or load fails or times out | `storageFailure: { kind: 'unavailable' \| 'load' }` | Ready with defaults, editing in memory (Req 4.9) |
 | IndexedDB write fails | `storageFailure: { kind: 'save' }` | Retry every 5 s and on each change, cleared on success (Req 4.10, 6.10) |
 | Device_Id store unavailable | In-memory Device_Id for the session, `storageFailure` set | A new Device_Id on the next open. Claims stay deterministic. |

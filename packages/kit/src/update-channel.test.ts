@@ -291,3 +291,24 @@ describe('UpdateChannel rejects invalid input', () => {
     expect(() => a.channel.exportUpdates(valid)).not.toThrow();
   });
 });
+
+describe('UpdateChannel open-transaction guard', () => {
+  it('applyUpdate and applyRemote throw inside engine.transact and apply nothing', () => {
+    const a = setup('device-a', 1);
+    const b = setup('device-b', 2);
+    edit(b.engine, 'b');
+    const bytes = b.channel.exportUpdates();
+    const summary = a.channel.stateSummary();
+    const values = a.engine.values();
+
+    for (const apply of [a.channel.applyUpdate, a.applyRemote]) {
+      expect(() => a.engine.transact(() => apply(bytes))).toThrow(/open transaction/);
+      expect(a.channel.stateSummary()).toEqual(summary);
+      expect(a.engine.values()).toEqual(values);
+    }
+
+    // Outside a transaction the same bytes apply normally.
+    a.channel.applyUpdate(bytes);
+    expect(a.engine.values()).toEqual(b.engine.values());
+  });
+});

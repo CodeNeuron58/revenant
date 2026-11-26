@@ -6,6 +6,11 @@
 // Every input is validated before the document is touched: a rejected call
 // opens no transaction, so no subscriber, `onError` listener, `update`
 // listener (Local_Store, UnsentTracker) or Sync_Status sees it.
+//
+// `applyUpdate` and `applyRemote` refuse to run inside an open transaction
+// (for example inside `engine.transact`). Yjs would merge the update into the
+// outer transaction and give it that transaction's origin, usually `LOCAL`,
+// so remote content would count as a Local_Change.
 
 import * as Y from 'yjs';
 import type { DocEngine } from './doc-engine';
@@ -29,7 +34,8 @@ export interface UpdateChannel {
    * Applies an update with origin `CHANNEL`. Subscribers are notified before
    * this returns and the Local_Store persists it (Req 8.8). Throws
    * `InvalidUpdateError` for zero-length or undecodable bytes, before anything
-   * changes (Req 8.9).
+   * changes (Req 8.9). Throws before anything changes when called inside an
+   * open transaction, such as inside `engine.transact`.
    */
   applyUpdate(update: Uint8Array): void;
   /**
@@ -44,7 +50,7 @@ export interface UpdateChannel {
 export interface UpdateChannelBinding {
   /** The object Apps receive. It carries only the four public methods. */
   readonly channel: UpdateChannel;
-  /** Same validation as `applyUpdate`, origin `SERVER`. Used by the SyncSession (Req 5.8). */
+  /** Same validation and open-transaction guard as `applyUpdate`, origin `SERVER`. Used by the SyncSession (Req 5.8). */
   applyRemote(update: Uint8Array): void;
 }
 
@@ -69,6 +75,12 @@ export function createUpdateChannel(engine: Pick<DocEngine, 'ydoc'>): UpdateChan
   });
 
   const apply = (update: unknown, origin: typeof CHANNEL | typeof SERVER): void => {
+    if (doc._transaction !== null) {
+      throw new Error(
+        'UpdateChannel: cannot apply an update inside an open transaction (such as engine.transact); ' +
+          'it would take the origin of that transaction',
+      );
+    }
     const bytes = checkUpdate(update);
     try {
       Y.applyUpdate(doc, bytes, origin);

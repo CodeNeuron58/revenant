@@ -59,7 +59,12 @@ export class CounterRangeError extends Error {
   }
 }
 
-/** Thrown by the Update_Channel for empty or undecodable update bytes (Req 8.9). */
+/**
+ * Thrown by the Update_Channel for empty or undecodable update bytes, before
+ * anything changes (Req 8.9). It is also thrown for bytes that decode but fail
+ * while Yjs applies them; Yjs has no rollback, so the document may then hold
+ * part of that update.
+ */
 export class InvalidUpdateError extends Error {
   override readonly name = 'InvalidUpdateError';
 
