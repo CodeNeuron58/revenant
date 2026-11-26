@@ -222,7 +222,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - No Vitest test touches this module; Playwright covers it in task 17
     - _Requirements: 4.11, 6.4_
 
-  - [ ] 9.3 Implement the IndexedDB Local_Store
+  - [x] 9.3 Implement the IndexedDB Local_Store
     - `src/indexeddb-local-store.ts`: `IndexeddbPersistence(roomId, ydoc)` plus the meta DB; load races `whenSynced` against open errors and a 1.5 s timeout and reports `unavailable` or `load` failures; tracker-row writes double as the save-health probe for `storage-health.ts`; `flush()` cancels debounce timers, writes rows and calls `storeState(persistence, true)`
     - Verify `whenSynced` and `storeState` with Context7 for the pinned y-indexeddb version
     - _Requirements: 4.1, 4.4, 4.9, 4.10, 4.12_
