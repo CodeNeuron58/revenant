@@ -164,7 +164,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 4.6, 4.7, 4.8_
 
 - [ ] 6. Update_Channel
-  - [ ] 6.1 Implement `src/update-channel.ts`
+  - [x] 6.1 Implement `src/update-channel.ts`
     - `stateSummary()` (`Y.encodeStateVector`), `exportUpdates(summary?)` (`Y.encodeStateAsUpdate`), `applyUpdate(bytes)` with origin `CHANNEL`, `onLocalUpdate(cb)` for origins `LOCAL` and `CHANNEL`
     - Validate a summary by decoding, checking every clock is a non-negative safe integer, and re-encoding to the same bytes; otherwise throw `InvalidStateSummaryError`
     - Reject zero-length input and any bytes that `Y.decodeUpdate` throws on with `InvalidUpdateError`, before the doc, store or status is touched
