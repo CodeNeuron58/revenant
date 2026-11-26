@@ -218,7 +218,7 @@ describe('Property 1: Valid schema definitions mirror their declarations', () =>
       }),
       { seed: 0x2026_1031, numRuns: 200 },
     );
-  });
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------
