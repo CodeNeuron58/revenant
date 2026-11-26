@@ -709,6 +709,167 @@ describe('DocEngine read validation and Relayed_Data', () => {
   });
 });
 
+describe('DocEngine local-first edits (Req 4.6, 4.7, 4.8)', () => {
+  it('Req 4.8: without a uuid option, create() takes the record id from crypto.randomUUID on the device', () => {
+    const made: string[] = [];
+    const real = crypto.randomUUID.bind(crypto);
+    const spy = vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(() => {
+      const id = real();
+      made.push(id);
+      return id;
+    });
+    const fetchSpy = vi.fn();
+    const socketSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('WebSocket', socketSpy);
+    try {
+      const engine = new DocEngine(allPolicies, { deviceId: 'device-a', clientId: 1 });
+      engines.push(engine);
+
+      const rec = engine.collection('items').create();
+
+      expect(spy).toHaveBeenCalled();
+      expect(made).toContain(rec.id);
+      expect(rec.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      // The id is usable at once: no promise, no server round trip.
+      expect(Object.keys(engine.values().items)).toEqual([rec.id]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(socketSpy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function makeCtx() {
+    const { engine } = setup();
+    const rec = engine.collection('items').create();
+    return { engine, rec };
+  }
+  type Ctx = ReturnType<typeof makeCtx>;
+  type Snapshot = ReturnType<Ctx['engine']['values']>;
+  interface EditCase {
+    readonly name: string;
+    readonly prep?: (c: Ctx) => void;
+    readonly act: (c: Ctx) => unknown;
+    readonly check: (v: Snapshot, c: Ctx, result: unknown) => void;
+  }
+  const item = (v: Snapshot, c: Ctx) => v.items[c.rec.id];
+
+  const cases: readonly EditCase[] = [
+    // Root fields
+    { name: 'root lww set', act: (c) => c.engine.fields.title.set('Camp 7'), check: (v) => expect(v.title).toBe('Camp 7') },
+    { name: 'root counter increment', act: (c) => c.engine.fields.headcount.increment(2), check: (v) => expect(v.headcount).toBe(2) },
+    { name: 'root max raise', act: (c) => c.engine.fields.alertLevel.raise(3), check: (v) => expect(v.alertLevel).toBe(3) },
+    { name: 'root set add', act: (c) => c.engine.fields.zones.add('north'), check: (v) => expect([...v.zones]).toEqual(['north']) },
+    {
+      name: 'root set remove',
+      prep: (c) => c.engine.fields.zones.add('north'),
+      act: (c) => c.engine.fields.zones.remove('north'),
+      check: (v) => expect(v.zones.size).toBe(0),
+    },
+    { name: 'root text insert', act: (c) => c.engine.fields.notes.insert(0, 'hi'), check: (v) => expect(v.notes).toBe('hi') },
+    {
+      name: 'root text delete',
+      prep: (c) => c.engine.fields.notes.insert(0, 'hi'),
+      act: (c) => c.engine.fields.notes.delete(0, 1),
+      check: (v) => expect(v.notes).toBe('i'),
+    },
+    { name: 'root text replace', act: (c) => c.engine.fields.notes.replace('new'), check: (v) => expect(v.notes).toBe('new') },
+    {
+      name: 'root log append',
+      act: (c) => c.engine.fields.events.append({ kind: 'opened' }),
+      check: (v) => expect(v.events.map((e) => e.value)).toEqual([{ kind: 'opened' }]),
+    },
+    {
+      name: 'root claim',
+      act: (c) => c.engine.fields.lead.claim(),
+      check: (v) => expect(v.lead.winner?.deviceId).toBe('device-a'),
+    },
+    // Record fields
+    { name: 'record lww set', act: (c) => c.rec.fields.label.set('Rice'), check: (v, c) => expect(item(v, c)?.label).toBe('Rice') },
+    {
+      name: 'record counter increment',
+      act: (c) => c.rec.fields.quantity.increment(5),
+      check: (v, c) => expect(item(v, c)?.quantity).toBe(5),
+    },
+    { name: 'record max raise (number)', act: (c) => c.rec.fields.urgency.raise(2), check: (v, c) => expect(item(v, c)?.urgency).toBe(2) },
+    { name: 'record max raise (boolean)', act: (c) => c.rec.fields.done.raise(true), check: (v, c) => expect(item(v, c)?.done).toBe(true) },
+    { name: 'record set add', act: (c) => c.rec.fields.tags.add('dry'), check: (v, c) => expect([...(item(v, c)?.tags ?? [])]).toEqual(['dry']) },
+    {
+      name: 'record set remove',
+      prep: (c) => c.rec.fields.tags.add('dry'),
+      act: (c) => c.rec.fields.tags.remove('dry'),
+      check: (v, c) => expect(item(v, c)?.tags.size).toBe(0),
+    },
+    { name: 'record text insert', act: (c) => c.rec.fields.notes.insert(0, 'hi'), check: (v, c) => expect(item(v, c)?.notes).toBe('hi') },
+    {
+      name: 'record text delete',
+      prep: (c) => c.rec.fields.notes.insert(0, 'hi'),
+      act: (c) => c.rec.fields.notes.delete(1, 1),
+      check: (v, c) => expect(item(v, c)?.notes).toBe('h'),
+    },
+    { name: 'record text replace', act: (c) => c.rec.fields.notes.replace('new'), check: (v, c) => expect(item(v, c)?.notes).toBe('new') },
+    {
+      name: 'record log append',
+      act: (c) => c.rec.fields.deliveries.append({ qty: 1, note: 'gate' }),
+      check: (v, c) => expect(item(v, c)?.deliveries.map((e) => e.value)).toEqual([{ qty: 1, note: 'gate' }]),
+    },
+    {
+      name: 'record claim',
+      act: (c) => c.rec.fields.courier.claim(),
+      check: (v, c) => expect(item(v, c)?.courier.winner?.deviceId).toBe('device-a'),
+    },
+    // Record creation and grouped edits
+    {
+      name: 'collection.create',
+      act: (c) => c.engine.collection('items').create({ label: 'Water' }),
+      check: (v, _c, result) => {
+        const id = (result as { id: string }).id;
+        expect(v.items[id]?.label).toBe('Water');
+      },
+    },
+    {
+      name: 'transact block',
+      act: (c) =>
+        c.engine.transact(() => {
+          c.engine.fields.title.set('grouped');
+          c.engine.fields.headcount.increment(1);
+          c.rec.fields.quantity.increment(4);
+          c.rec.fields.notes.insert(0, 'x');
+        }),
+      check: (v, c) => {
+        expect(v).toMatchObject({ title: 'grouped', headcount: 1 });
+        expect(item(v, c)).toMatchObject({ quantity: 4, notes: 'x' });
+      },
+    },
+  ];
+
+  const isThenable = (x: unknown): boolean =>
+    x !== null && (typeof x === 'object' || typeof x === 'function') && typeof (x as { then?: unknown }).then === 'function';
+
+  it.each(cases)('Req 4.6, 4.7: $name returns synchronously after notifying subscribers with the change', (tc) => {
+    const ctx = makeCtx();
+    tc.prep?.(ctx);
+    const order: string[] = [];
+    const seen: Snapshot[] = [];
+    ctx.engine.subscribe((v) => {
+      order.push('subscriber called');
+      seen.push(v);
+    });
+
+    const result = tc.act(ctx);
+    order.push('call returned');
+
+    expect(isThenable(result)).toBe(false);
+    expect(result).not.toBeInstanceOf(Promise);
+    expect(order).toEqual(['subscriber called', 'call returned']);
+    const snapshot = seen[0];
+    if (snapshot === undefined) throw new Error('subscriber was not called');
+    tc.check(snapshot, ctx, result);
+  });
+});
+
 describe('DocEngine values() with reserved names', () => {
   it('a collection named __proto__ with one record is an own key of values() and leaves the prototype alone', () => {
     const schema = defineDoc({

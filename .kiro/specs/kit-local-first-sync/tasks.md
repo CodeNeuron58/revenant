@@ -125,7 +125,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/policies.test.ts`: concurrent add and remove of one set member keeps it (3.6); a single claim wins with no Conflict_Record (3.14); a claim after a visible winner returns `already-claimed` and emits no update (3.15); counter range rejection (3.13); a text delete advances the local state vector
     - _Requirements: 3.6, 3.13, 3.14, 3.15_
 
-- [ ] 5. DocEngine: typed handles, writes and reads
+- [x] 5. DocEngine: typed handles, writes and reads
   - [x] 5.1 Implement the engine core for root fields
     - `src/origins.ts`: `LOCAL`, `CHANNEL`, `SERVER` transaction origins
     - `src/doc-engine.ts`: one `Y.Doc` per engine; the Yjs layout from the design (`rv:root`, `rv:f:<field>`, `rv:text:<field>`, `rv:rev`, `rv:log:<field>`); typed `FieldHandles` derived per policy so a missing operation is a type error; `write(path, op, ...args)` that throws `UnknownFieldError` or `PolicyOperationError` before any transaction; `transact(fn)`; `subscribe`; `values()`
@@ -159,7 +159,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 2.5, 2.6, 2.7**
     - Uses the Update_Channel from task 6.1 to export to a third Replica
 
-  - [ ]* 5.7 Write engine unit tests
+  - [x]* 5.7 Write engine unit tests
     - `src/doc-engine.test.ts`: `crypto.randomUUID` spy proves record ids are made on the device (4.8); every edit call returns synchronously and subscribers were notified before it returned (4.6, 4.7)
     - _Requirements: 4.6, 4.7, 4.8_
 
