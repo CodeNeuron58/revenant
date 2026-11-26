@@ -211,7 +211,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/sync-status.props.test.ts`, fixed seed
 
 - [ ] 9. Local_Store
-  - [ ] 9.1 Define the Local_Store interface, the in-memory store and save-failure handling
+  - [x] 9.1 Define the Local_Store interface, the in-memory store and save-failure handling
     - `src/local-store.ts`: interface for load (Yjs state and pending rows), per-update save, pending-row writes, Device_Id get/create, `storeFullState`, `flush`, `close`
     - `src/memory-local-store.ts`: in-memory implementation with failure injection (fail load, fail next N saves, unavailable), used by Vitest and the chaos harness instead of IndexedDB
     - `src/storage-health.ts`: sets `StorageFailure { kind: 'save' }` on a rejected write, retries every 5 s and on each Local_Change by writing the full state and the tracker rows, and clears the failure on the first success
