@@ -191,7 +191,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Follow the confirmation strategy recorded in `SERVER_CONTRACT` (echo, or the user-approved fallback)
     - _Requirements: 6.2, 6.3, 6.4, 6.6, 6.7, 6.8, 6.9_
 
-  - [ ]* 7.2 Write property test for the confirmation model
+  - [x]* 7.2 Write property test for the confirmation model
     - **Property 19: Unsent_Count matches a confirmation model**
     - **Validates: Requirements 6.2, 6.3, 6.6, 6.7, 6.8, 6.9**
     - `src/unsent-tracker.props.test.ts`, fixed seed; include stale step 1 vectors and duplicate echoes
