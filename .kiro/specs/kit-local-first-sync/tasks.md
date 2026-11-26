@@ -227,7 +227,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Verify `whenSynced` and `storeState` with Context7 for the pinned y-indexeddb version
     - _Requirements: 4.1, 4.4, 4.9, 4.10, 4.12_
 
-  - [ ]* 9.4 Write save-failure retry unit tests
+  - [x]* 9.4 Write save-failure retry unit tests
     - `src/storage-health.test.ts` with the in-memory store and Vitest fake timers: failure sets `storageFailure`, retries at 5 s and on the next change, clears on success, and the change stays in memory
     - _Requirements: 4.10, 6.10_
 
