@@ -5,9 +5,11 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { allPolicies } from '../test/fixtures/all-policies.doc';
+import { defineDoc, f, type DocDefinition, type FieldSpec, type SchemaInput } from './define-doc';
 import { DocEngine } from './doc-engine';
 import { CounterRangeError, PolicyOperationError, UnknownFieldError } from './errors';
-import { COUNTER_LIMIT } from './policies';
+import { LOCAL } from './origins';
+import { COUNTER_LIMIT, makeWriterKey } from './policies';
 
 // ---------------------------------------------------------------------------
 // The all-policies fixture, as plain tables
@@ -537,4 +539,582 @@ describe('Property 3: Rejected writes have no effect', () => {
       expect(coverage.get(label) ?? 0, label).toBeGreaterThanOrEqual(floor);
     }
   }, 240_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 4 helpers: where each struct of a LOCAL update sits, and whether
+// the schema allows a key there
+// ---------------------------------------------------------------------------
+
+/** A schema's declared names: root field -> policy, collection -> record field -> policy. */
+interface SchemaInfo {
+  readonly root: ReadonlyMap<string, Policy>;
+  readonly collections: ReadonlyMap<string, ReadonlyMap<string, Policy>>;
+}
+
+type FieldDefs = Readonly<Record<string, { readonly name: string; readonly policy: Policy }>>;
+
+function schemaInfo<S extends SchemaInput>(def: DocDefinition<S>): SchemaInfo {
+  const fieldsOf = (defs: FieldDefs) => new Map(Object.values(defs).map((d) => [d.name, d.policy] as const));
+  const colls = def.collections as unknown as Readonly<Record<string, { readonly name: string; readonly fields: FieldDefs }>>;
+  return {
+    root: fieldsOf(def.fields as unknown as FieldDefs),
+    collections: new Map(Object.values(colls).map((c) => [c.name, fieldsOf(c.fields)] as const)),
+  };
+}
+
+/** The dynamic map keys this engine may write in one run. */
+interface LocalKeys {
+  readonly deviceId: string;
+  /** `makeWriterKey(deviceId, clientId)`: the only key counter and max maps may get. */
+  readonly writerKey: string;
+  /** Every value the engine's injected `uuid` returned (set tags, claim ids, log ids, `rev`s, record ids). */
+  readonly issued: ReadonlySet<string>;
+  /** Record ids that `create()` returned on this engine, per collection. */
+  readonly created: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+/**
+ * Where an integrated item sits: its root type's name, then the map key of
+ * each container on the way down, ending with the item's own key (`null` for
+ * array or text content). A container's key is the `parentSub` of the item
+ * that holds it (`type._item`); a root type has no such item.
+ */
+function locate(item: Y.Item): { readonly root: string; readonly keys: readonly (string | null)[] } | string {
+  const keys: (string | null)[] = [item.parentSub];
+  let parent = item.parent;
+  while (parent instanceof Y.AbstractType && parent._item !== null) {
+    keys.unshift(parent._item.parentSub);
+    parent = parent._item.parent;
+  }
+  if (!(parent instanceof Y.AbstractType)) return 'violation: item parent is not an integrated type';
+  return { root: Y.findRootTypeKey(parent), keys };
+}
+
+const ROOT_PREFIXES = [
+  ['rv:f:', ['counter', 'max', 'set', 'claim']],
+  ['rv:text:', ['text']],
+  ['rv:log:', ['log']],
+] as const;
+
+/** The label of an allowed location, or a string starting with `violation:`. */
+function classify(info: SchemaInfo, local: LocalKeys, root: string, keys: readonly (string | null)[]): string {
+  const bad = (why: string) => `violation: ${why} at ${JSON.stringify(root)} ${JSON.stringify(keys)}`;
+  const [k0, k1, k2, k3] = keys;
+  const n = keys.length;
+  // Keys inside counter/max maps are this session's writer key; inside set
+  // and claim maps they are tags and claim ids from the engine's `uuid`.
+  const ownKey = (policy: Policy, key: string | null | undefined): boolean =>
+    policy === 'counter' || policy === 'max'
+      ? key === local.writerKey
+      : (policy === 'set' || policy === 'claim') && typeof key === 'string' && local.issued.has(key);
+
+  if (root === 'rv:root') {
+    return n === 1 && typeof k0 === 'string' && info.root.get(k0) === 'lww' ? 'root-lww' : bad('not a root lww field');
+  }
+  if (root === 'rv:rev') {
+    return n === 1 && typeof k0 === 'string' && info.root.get(k0) === 'text' ? 'root-rev' : bad('not a root text field');
+  }
+  for (const [prefix, policies] of ROOT_PREFIXES) {
+    if (!root.startsWith(prefix)) continue;
+    const policy = info.root.get(root.slice(prefix.length));
+    if (policy === undefined || !(policies as readonly string[]).includes(policy)) return bad('undeclared root type');
+    if (n !== 1) return bad('nested content in a root field');
+    if (policy === 'text' || policy === 'log') return k0 === null ? `root-${policy}` : bad('map key in list content');
+    return ownKey(policy, k0) ? `root-${policy}` : bad(`key this engine never made for a ${policy}`);
+  }
+  if (root.startsWith('rv:c:')) {
+    const cname = root.slice('rv:c:'.length);
+    const fields = info.collections.get(cname);
+    if (fields === undefined) return bad('undeclared collection');
+    if (typeof k0 !== 'string' || !(local.created.get(cname)?.has(k0) ?? false)) return bad('record id not created here');
+    if (n === 1) return 'record-created';
+    const policy = typeof k1 === 'string' ? fields.get(k1) : undefined;
+    if (policy === undefined) return bad('undeclared record field');
+    if (n === 2) return `record-slot-${policy}`;
+    if (n === 3) {
+      if (policy === 'text') return k2 === 't' ? 'record-text-t' : k2 === 'rev' ? 'record-rev' : bad('text container key');
+      if (policy === 'log') return k2 === null ? 'record-log' : bad('map key in list content');
+      if (policy === 'lww') return bad('content inside an lww value');
+      return ownKey(policy, k2) ? `record-${policy}` : bad(`key this engine never made for a ${policy}`);
+    }
+    if (n === 4 && policy === 'text' && k2 === 't' && k3 === null) return 'record-text';
+    return bad('nested too deep');
+  }
+  return bad('undeclared root type');
+}
+
+/** Checks the JSON values a set, claim or log struct carries. Returns extra labels or a violation. */
+function checkValues(label: string, struct: Y.Item, local: LocalKeys): string[] {
+  const policy = /^(?:root|record)-(set|claim|log)$/.exec(label)?.[1];
+  if (policy === undefined) return [];
+  if (!(struct.content instanceof Y.ContentAny)) return [`violation: ${label} content is not plain JSON`];
+  const out: string[] = [];
+  for (const v of struct.content.arr as unknown[]) {
+    const o = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>;
+    const keys = Object.keys(o).sort().join(',');
+    const ok =
+      policy === 'set'
+        ? keys === 'm,on' && typeof o['on'] === 'boolean'
+        : policy === 'claim'
+          ? keys === 'at,deviceId' && o['deviceId'] === local.deviceId && Number.isSafeInteger(o['at'])
+          : keys === 'at,by,id,value' &&
+            o['by'] === local.deviceId &&
+            typeof o['id'] === 'string' &&
+            local.issued.has(o['id']) &&
+            Number.isSafeInteger(o['at']);
+    if (!ok) return [`violation: ${label} value ${JSON.stringify(v)}`];
+    if (policy === 'set' && o['on'] === true) out.push('set-add');
+  }
+  return out;
+}
+
+/**
+ * Labels for everything one update writes or deletes; violations start with
+ * `violation:`. Each decoded struct is looked up by id in the engine's own
+ * store (`Y.getItem`), where it is integrated: there `parent` is always the
+ * type and `parentSub` the key, even when the encoding left them out (an item
+ * with an origin takes its parent from that origin, so the decoded `parent`
+ * and `parentSub` are `null`). Whatever the decoded struct does carry must
+ * agree with the store.
+ */
+function inspectUpdate(ydoc: Y.Doc, info: SchemaInfo, local: LocalKeys, update: Uint8Array): string[] {
+  const out: string[] = [];
+  const at = (item: Y.Item): string => {
+    const loc = locate(item);
+    return typeof loc === 'string' ? loc : classify(info, local, loc.root, loc.keys);
+  };
+  const { structs, ds } = Y.decodeUpdate(update);
+  for (const struct of structs) {
+    if (!(struct instanceof Y.Item)) {
+      out.push(`violation: ${struct.constructor.name} struct in a local update`);
+      continue;
+    }
+    const item = Y.getItem(ydoc.store, struct.id);
+    if (!(item instanceof Y.Item)) {
+      out.push('violation: struct is not an item in the store');
+      continue;
+    }
+    const loc = locate(item);
+    if (typeof loc !== 'string') {
+      if (typeof struct.parent === 'string' && struct.parent !== loc.root) out.push('violation: decoded root differs');
+      if (struct.parentSub !== null && struct.parentSub !== loc.keys[loc.keys.length - 1]) {
+        out.push('violation: decoded key differs');
+      }
+    }
+    const label = at(item);
+    out.push(label);
+    if (!label.startsWith('violation:')) out.push(...checkValues(label, struct, local));
+  }
+  for (const [client, ranges] of ds.clients) {
+    for (const { clock, len } of ranges) {
+      for (let c = clock; c < clock + len; ) {
+        const item = Y.getItem(ydoc.store, Y.createID(client, c));
+        if (!(item instanceof Y.Item)) {
+          out.push('violation: deleted struct is not an item');
+          break;
+        }
+        const label = at(item);
+        out.push(label.startsWith('violation:') ? label : `delete:${label}`);
+        c = item.id.clock + item.length;
+      }
+    }
+  }
+  return out;
+}
+
+/** An engine whose injected `uuid` records what it hands out, and that keeps its updates by origin. */
+function trackedEngine<S extends SchemaInput>(def: DocDefinition<S>, deviceId: string, clientId: number) {
+  const issued = new Set<string>();
+  const localUpdates: Uint8Array[] = [];
+  let otherUpdates = 0;
+  let clock = 1000;
+  let ids = 0;
+  const engine = new DocEngine(def, {
+    deviceId,
+    clientId,
+    now: () => ++clock,
+    uuid: () => {
+      const id = `uuid-${++ids}`;
+      issued.add(id);
+      return id;
+    },
+  });
+  engine.ydoc.on('update', (update: Uint8Array, origin: unknown) => {
+    if (origin === LOCAL) localUpdates.push(update);
+    else otherUpdates++;
+  });
+  return { engine, issued, localUpdates, otherUpdates: () => otherUpdates };
+}
+
+// ---------------------------------------------------------------------------
+// Random schemas and edits on them
+// ---------------------------------------------------------------------------
+
+const POLICY_LIST = Object.keys(OPS) as Policy[];
+
+/** One Field of a random schema. `variant` picks `max(false)` over `max(0)` and number over string set members. */
+interface FieldPlan {
+  readonly policy: Policy;
+  readonly variant: boolean;
+}
+type NamedField = FieldPlan & { readonly name: string };
+
+const fieldPlanArb = fc.record({ policy: fc.constantFrom(...POLICY_LIST), variant: fc.boolean() });
+
+/** Valid names (non-empty, no '/' or '.'), with some that look like the engine's own keys. */
+const nameArb = fc.oneof(
+  { weight: 4, arbitrary: fc.string({ minLength: 1, maxLength: 6 }).filter((s) => !s.includes('/') && !s.includes('.')) },
+  { weight: 1, arbitrary: fc.constantFrom('t', 'rev', 'id', 'rv:root', 'rv:f:x', ':', 'constructor', 'toString') },
+);
+
+/**
+ * Every policy is placed at the root, in collection 0, or both, so each
+ * schema has all seven; up to three extra Fields go anywhere. Root Field and
+ * collection names come from one unique list, so they are disjoint.
+ */
+const schemaPlanArb = fc.record({
+  placement: fc.array(fc.constantFrom('root', 'record', 'both'), { minLength: 7, maxLength: 7 }),
+  variants: fc.array(fc.boolean(), { minLength: 14, maxLength: 14 }),
+  extraRoot: fc.array(fieldPlanArb, { maxLength: 3 }),
+  extraRecord: fc.array(fc.record({ field: fieldPlanArb, c: fc.nat(1) }), { maxLength: 3 }),
+  collectionCount: fc.integer({ min: 1, max: 2 }),
+  topNames: fc.uniqueArray(nameArb, { minLength: 12, maxLength: 12 }),
+  recordNames: fc.array(fc.uniqueArray(nameArb, { minLength: 10, maxLength: 10 }), { minLength: 2, maxLength: 2 }),
+});
+type SchemaPlan = typeof schemaPlanArb extends fc.Arbitrary<infer T> ? T : never;
+
+interface RandomSchema {
+  readonly def: DocDefinition;
+  readonly root: readonly NamedField[];
+  readonly collections: readonly { readonly name: string; readonly fields: readonly NamedField[] }[];
+}
+
+function specOf(p: FieldPlan): FieldSpec {
+  switch (p.policy) {
+    case 'lww':
+      return f.lww('');
+    case 'counter':
+      return f.counter(0);
+    case 'max':
+      return p.variant ? f.max(false) : f.max(0);
+    case 'set':
+      return p.variant ? f.set('number') : f.set('string');
+    case 'text':
+      return f.text();
+    case 'log':
+      return f.log();
+    case 'claim':
+      return f.claim();
+  }
+}
+
+function buildSchema(plan: SchemaPlan): RandomSchema {
+  const rootPlans: FieldPlan[] = [];
+  const recordPlans: { readonly field: FieldPlan; readonly c: number }[] = [];
+  POLICY_LIST.forEach((policy, i) => {
+    const where = plan.placement[i];
+    if (where !== 'record') rootPlans.push({ policy, variant: plan.variants[i]! });
+    if (where !== 'root') recordPlans.push({ field: { policy, variant: plan.variants[7 + i]! }, c: 0 });
+  });
+  rootPlans.push(...plan.extraRoot);
+  recordPlans.push(...plan.extraRecord);
+  const root = rootPlans.map((p, i) => ({ ...p, name: plan.topNames[i]! }));
+  const collections = Array.from({ length: plan.collectionCount }, (_, c) => ({
+    name: plan.topNames[10 + c]!,
+    fields: recordPlans
+      .filter((r) => r.c % plan.collectionCount === c)
+      .map((r, i) => ({ ...r.field, name: plan.recordNames[c]![i]! })),
+  }));
+  const def = defineDoc<SchemaInput>({
+    name: 'random',
+    fields: Object.fromEntries(root.map((p) => [p.name, specOf(p)])),
+    collections: Object.fromEntries(
+      collections.map((c) => [c.name, { fields: Object.fromEntries(c.fields.map((p) => [p.name, specOf(p)])) }]),
+    ),
+  });
+  return { def, root, collections };
+}
+
+const randomOpArb = fc.record({
+  kind: fc.constantFrom('root', 'root', 'record', 'record', 'record', 'create', 'text', 'text'),
+  i: fc.nat(),
+  r: fc.nat(),
+  a: fc.nat(1000),
+  b: fc.nat(1000),
+  s: textArb,
+  flag: fc.boolean(),
+});
+type RandomOp = typeof randomOpArb extends fc.Arbitrary<infer T> ? T : never;
+
+function memberOf(p: FieldPlan, b: number): string | number {
+  return p.variant ? b % 3 : ['x', 'y', 'z'][b % 3]!;
+}
+
+function initialOf(p: FieldPlan, op: RandomOp): unknown {
+  switch (p.policy) {
+    case 'lww':
+    case 'text':
+      return op.s;
+    case 'counter':
+      return op.a - 500;
+    case 'max':
+      return p.variant ? op.flag : op.a % 10;
+    case 'set':
+      return [memberOf(p, op.b)];
+    case 'log':
+      return [{ n: op.a }];
+    case 'claim':
+      return undefined;
+  }
+}
+
+/** One valid edit of a Field through the untyped `write`. */
+function applyFieldOp(engine: DocEngine, path: string, p: FieldPlan, op: RandomOp, textNow: () => string): void {
+  switch (p.policy) {
+    case 'lww':
+      return void engine.write(path, 'set', op.s);
+    case 'counter':
+      return void engine.write(path, 'increment', op.a - 500);
+    case 'max':
+      return void engine.write(path, 'raise', p.variant ? op.flag : op.a % 10);
+    case 'set':
+      return void engine.write(path, op.flag ? 'add' : 'remove', memberOf(p, op.b));
+    case 'text': {
+      // An empty text gets an insert; otherwise a delete always removes at
+      // least one character, so it writes `rev`.
+      const len = textNow().length;
+      const mode = len === 0 ? 0 : op.b % 3;
+      if (mode === 0) return void engine.write(path, 'insert', op.a % (len + 1), op.s);
+      if (mode === 1) {
+        const at = op.a % len;
+        return void engine.write(path, 'delete', at, 1 + (Math.floor(op.b / 3) % (len - at)));
+      }
+      return void engine.write(path, 'replace', op.s);
+    }
+    case 'log':
+      return void engine.write(path, 'append', { n: op.a, s: op.s });
+    case 'claim':
+      return void engine.write(path, 'claim');
+  }
+}
+
+function applyRandomOp(
+  engine: DocEngine,
+  schema: RandomSchema,
+  op: RandomOp,
+  created: ReadonlyMap<string, Set<string>>,
+): void {
+  const values = () => engine.values() as unknown as Readonly<Record<string, unknown>>;
+  const recordValue = (cname: string, id: string, field: string) =>
+    (values()[cname] as Readonly<Record<string, Readonly<Record<string, unknown>>>>)[id]![field];
+  if (op.kind === 'text') {
+    // A text Field anywhere: text edits are rare among all the Fields
+    // otherwise, and deletes are what write `rev`.
+    const targets: { readonly path: string; readonly p: NamedField; readonly now: () => string }[] = [
+      ...schema.root.filter((p) => p.policy === 'text').map((p) => ({ path: p.name, p, now: () => values()[p.name] as string })),
+      ...schema.collections.flatMap((c) =>
+        c.fields
+          .filter((p) => p.policy === 'text')
+          .flatMap((p) =>
+            [...created.get(c.name)!].map((id) => ({
+              path: `${c.name}/${id}/${p.name}`,
+              p,
+              now: () => recordValue(c.name, id, p.name) as string,
+            })),
+          ),
+      ),
+    ];
+    if (targets.length === 0) return;
+    const t = targets[op.i % targets.length]!;
+    return applyFieldOp(engine, t.path, t.p, op, t.now);
+  }
+  if (op.kind === 'create') {
+    const c = schema.collections[op.i % schema.collections.length]!;
+    const initial = op.flag
+      ? Object.fromEntries(c.fields.filter((p) => p.policy !== 'claim').map((p) => [p.name, initialOf(p, op)]))
+      : undefined;
+    const rec = engine.collection(c.name as never).create(initial as never);
+    created.get(c.name)!.add(rec.id);
+  } else if (op.kind === 'root') {
+    if (schema.root.length === 0) return;
+    const p = schema.root[op.i % schema.root.length]!;
+    applyFieldOp(engine, p.name, p, op, () => values()[p.name] as string);
+  } else {
+    const c = schema.collections[op.r % schema.collections.length]!;
+    const ids = [...created.get(c.name)!];
+    if (ids.length === 0 || c.fields.length === 0) return;
+    const id = ids[Math.floor(op.r / schema.collections.length) % ids.length]!;
+    const p = c.fields[op.i % c.fields.length]!;
+    applyFieldOp(engine, `${c.name}/${id}/${p.name}`, p, op, () => recordValue(c.name, id, p.name) as string);
+  }
+}
+
+const caseArb = fc.oneof(
+  fc.record({ kind: fc.constant('fixture' as const), edits: fc.array(editArb, { maxLength: 25 }) }),
+  fc.record({ kind: fc.constant('random' as const), plan: schemaPlanArb, ops: fc.array(randomOpArb, { maxLength: 40, size: 'medium' }) }),
+);
+type Case = typeof caseArb extends fc.Arbitrary<infer T> ? T : never;
+
+/** Runs one case and returns the labels of every LOCAL update (violations included) and the count of other updates. */
+function runCase(c: Case, deviceId: string, clientId: number): { labels: string[]; otherUpdates: number } {
+  if (c.kind === 'fixture') {
+    const t = trackedEngine(allPolicies, deviceId, clientId);
+    const created = new Set<string>();
+    try {
+      for (const e of c.edits) {
+        // Only a create edit adds an id, so the new ids are the ones it made.
+        const before = e.k === 'create' ? new Set(t.engine.collection('items').ids()) : null;
+        applyEdit(t.engine, e);
+        if (before !== null) for (const id of t.engine.collection('items').ids()) if (!before.has(id)) created.add(id);
+      }
+      const local: LocalKeys = {
+        deviceId,
+        writerKey: makeWriterKey(deviceId, t.engine.ydoc.clientID),
+        issued: t.issued,
+        created: new Map([['items', created]]),
+      };
+      const info = schemaInfo(allPolicies);
+      const labels = t.localUpdates.flatMap((u) => inspectUpdate(t.engine.ydoc, info, local, u));
+      return { labels: ['fixture', ...labels], otherUpdates: t.otherUpdates() };
+    } finally {
+      t.engine.destroy();
+    }
+  }
+  const schema = buildSchema(c.plan);
+  const t = trackedEngine(schema.def, deviceId, clientId);
+  const created = new Map(schema.collections.map((col) => [col.name, new Set<string>()]));
+  try {
+    for (const op of c.ops) applyRandomOp(t.engine, schema, op, created);
+    const local: LocalKeys = {
+      deviceId,
+      writerKey: makeWriterKey(deviceId, t.engine.ydoc.clientID),
+      issued: t.issued,
+      created,
+    };
+    const info = schemaInfo(schema.def);
+    const labels = t.localUpdates.flatMap((u) => inspectUpdate(t.engine.ydoc, info, local, u));
+    return { labels: ['random-schema', ...labels], otherUpdates: t.otherUpdates() };
+  } finally {
+    t.engine.destroy();
+  }
+}
+
+const deviceIdArb = fc.oneof(fc.constant('device-a'), fc.string({ minLength: 1, maxLength: 8 }));
+
+// Feature: kit-local-first-sync, Property 4: Locally originated updates carry only schema data
+describe('Property 4: Locally originated updates carry only schema data', () => {
+  it('every LOCAL update touches only root types and keys derived from the schema', () => {
+    // **Validates: Requirements 2.4**
+    //
+    // Allowed locations (engine layout): `rv:root` keyed by root lww names;
+    // `rv:rev` keyed by root text names; `rv:f:<field>` for root counter/max
+    // (key = this session's writer key) and set/claim (key = a tag or claim
+    // id from the injected `uuid`); `rv:text:<field>` and `rv:log:<field>`
+    // list content; `rv:c:<collection>` keyed by ids `create()` returned; a
+    // record map keyed by declared record field names; inside a record
+    // field's container the same per-policy keys, `t`/`rev` for text, list
+    // content for log and for a text container's `t`. Deletions are checked
+    // the same way. Set, claim and log values are checked for shape.
+    const runs = new Map<string, number>();
+    fc.assert(
+      fc.property(caseArb, deviceIdArb, fc.nat(0x7fff_ffff), (c, deviceId, clientId) => {
+        const { labels, otherUpdates } = runCase(c, deviceId, clientId);
+        expect(otherUpdates).toBe(0);
+        expect(labels.filter((l) => l.startsWith('violation:'))).toEqual([]);
+        const seen = new Set<string>(labels);
+        const has = (...ls: string[]) => ls.some((l) => seen.has(l));
+        const hits: Record<string, boolean> = {
+          'random-schema': seen.has('random-schema'),
+          'random:record-created': seen.has('random-schema') && seen.has('record-created'),
+          'record-created': has('record-created'),
+          'text-delete-rev': has('root-rev', 'record-rev'),
+          'record-rev': has('record-rev'),
+          'set-add': has('set-add'),
+          claim: has('root-claim', 'record-claim'),
+          'record-text': has('record-text'),
+        };
+        for (const [k, v] of Object.entries(hits)) if (v) runs.set(k, (runs.get(k) ?? 0) + 1);
+      }),
+      { seed: 0x2026_1054, numRuns: 200 },
+    );
+
+    // Runs that exercised each case. Floors are about half the counts
+    // measured for this seed (shown after each floor).
+    const floors: Readonly<Record<string, number>> = {
+      'random-schema': 53, // 107
+      'random:record-created': 42, // 85
+      'record-created': 63, // 127
+      'text-delete-rev': 39, // 78
+      'record-rev': 21, // 42
+      'set-add': 42, // 85
+      claim: 41, // 83
+      'record-text': 32, // 64
+    };
+    for (const [label, floor] of Object.entries(floors)) {
+      expect(runs.get(label) ?? 0, label).toBeGreaterThanOrEqual(floor);
+    }
+  }, 240_000);
+
+  it('the checker flags a raw LOCAL write to an undeclared key (negative control)', () => {
+    type RawWrite = (doc: Y.Doc, record: Y.Map<unknown>, writerKey: string) => void;
+    // Each raw write, and the reason the checker must give for it.
+    const writes: Readonly<Record<string, readonly [RawWrite, string]>> = {
+      'undeclared lww root key': [(doc) => doc.getMap('rv:root').set('undeclared', 1), 'not a root lww field'],
+      'root text rev for an lww field': [(doc) => doc.getMap('rv:rev').set('title', 'x'), 'not a root text field'],
+      'undeclared root type': [(doc, _r, wk) => doc.getMap('rv:f:nope').set(wk, 1), 'undeclared root type'],
+      'root map of a text field': [(doc, _r, wk) => doc.getMap('rv:f:notes').set(wk, 1), 'undeclared root type'],
+      'counter key of another writer': [
+        (doc) => doc.getMap('rv:f:headcount').set('someone-else:7', 5),
+        'never made for a counter',
+      ],
+      'set tag the engine never made': [
+        (doc) => doc.getMap('rv:f:zones').set('made-up', { m: 'x', on: true }),
+        'never made for a set',
+      ],
+      'log entry with a foreign id': [
+        (doc) => doc.getArray('rv:log:events').push([{ id: 'nope', at: 1, by: 'device-a', value: { kind: 'x' } }]),
+        'root-log value',
+      ],
+      'record id not created here': [
+        (doc) => doc.getMap('rv:c:items').set('not-created', new Y.Map()),
+        'record id not created here',
+      ],
+      'undeclared collection': [(doc) => doc.getMap('rv:c:other').set('uuid-1', new Y.Map()), 'undeclared collection'],
+      'undeclared record field': [(_d, record) => record.set('extra', 1), 'undeclared record field'],
+      'extra key in a record text container': [
+        (_d, record) => (record.get('notes') as Y.Map<unknown>).set('x', 1),
+        'text container key',
+      ],
+      'claim id the engine never made': [
+        (_d, record) => (record.get('courier') as Y.Map<unknown>).set('made-up', { deviceId: 'device-a', at: 1 }),
+        'never made for a claim',
+      ],
+    };
+    for (const [name, [write, reason]] of Object.entries(writes)) {
+      const t = trackedEngine(allPolicies, 'device-a', 1);
+      try {
+        const id = t.engine.collection('items').create({ label: 'a' }).id;
+        t.engine.fields.headcount.increment(1);
+        const local: LocalKeys = {
+          deviceId: 'device-a',
+          writerKey: makeWriterKey('device-a', 1),
+          issued: t.issued,
+          created: new Map([['items', new Set([id])]]),
+        };
+        const info = schemaInfo(allPolicies);
+        // The legitimate edits pass the checker...
+        const legit = t.localUpdates.flatMap((u) => inspectUpdate(t.engine.ydoc, info, local, u));
+        expect(legit.filter((l) => l.startsWith('violation:')), name).toEqual([]);
+        // ...and the raw write is caught.
+        const record = t.engine.ydoc.getMap<unknown>('rv:c:items').get(id) as Y.Map<unknown>;
+        t.engine.ydoc.transact(() => write(t.engine.ydoc, record, local.writerKey), LOCAL);
+        const last = t.localUpdates[t.localUpdates.length - 1]!;
+        const labels = inspectUpdate(t.engine.ydoc, info, local, last);
+        expect(labels.some((l) => l.startsWith('violation:') && l.includes(reason)), `${name}: ${labels.join(' | ')}`).toBe(true);
+      } finally {
+        t.engine.destroy();
+      }
+    }
+  });
 });

@@ -150,7 +150,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 2.1, 2.2, 2.3, 3.13**
     - `src/doc-engine.props.test.ts`, fixed seed
 
-  - [ ]* 5.5 Write property test for locally originated updates
+  - [x]* 5.5 Write property test for locally originated updates
     - **Property 4: Locally originated updates carry only schema data**
     - **Validates: Requirements 2.4**
 
