@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { allPolicies } from '../test/fixtures/all-policies.doc';
 import { DocEngine } from './doc-engine';
+import { CHANNEL, SERVER } from './origins';
 import { createUpdateChannel } from './update-channel';
 
 function newReplica(deviceId: string, clientId: number) {
@@ -353,3 +354,227 @@ describe('Property 23: State summaries drive an exact, idempotent exchange', () 
 function bytesEqual(x: Uint8Array, y: Uint8Array): boolean {
   return x.length === y.length && x.every((v, i) => v === y[i]);
 }
+
+// ---------------------------------------------------------------------------
+// Property 24
+// ---------------------------------------------------------------------------
+
+/** A Replica that also exposes the internal server path (`applyRemote`). */
+function newBoundReplica(deviceId: string, clientId: number) {
+  let clock = 1000;
+  let ids = 0;
+  const engine = new DocEngine(allPolicies, {
+    deviceId,
+    clientId,
+    now: () => ++clock,
+    uuid: () => `${deviceId}-uuid-${++ids}`,
+  });
+  const binding = createUpdateChannel(engine);
+  return { engine, channel: binding.channel, applyRemote: binding.applyRemote };
+}
+type BoundReplica = ReturnType<typeof newBoundReplica>;
+
+/** Records what one apply triggers on a Replica, including `update` origins and `onError` events. */
+function observe(r: BoundReplica) {
+  const seen = {
+    origins: [] as unknown[],
+    subscriberCalls: 0,
+    lastSnapshot: undefined as unknown,
+    local: 0,
+    errors: [] as { kind: string; path?: string }[],
+  };
+  const onUpdate = (_u: Uint8Array, origin: unknown) => seen.origins.push(origin);
+  r.engine.ydoc.on('update', onUpdate);
+  const offSub = r.engine.subscribe((v) => {
+    seen.subscriberCalls++;
+    seen.lastSnapshot = v;
+  });
+  const offLocal = r.channel.onLocalUpdate(() => seen.local++);
+  const offErr = r.engine.onError((e) => seen.errors.push({ kind: e.kind, ...('path' in e ? { path: e.path } : {}) }));
+  const stop = () => {
+    r.engine.ydoc.off('update', onUpdate);
+    offSub();
+    offLocal();
+    offErr();
+  };
+  return { seen, stop };
+}
+
+const updateKindArb = fc.constantFrom('full', 'diff', 'single', 'merge');
+/** How far past the first update X lacks the chosen captured update starts; mostly 0 so it applies. */
+const skipArb = fc.oneof({ arbitrary: fc.constant(0), weight: 3 }, { arbitrary: fc.nat(), weight: 1 });
+
+// Feature: kit-local-first-sync, Property 24: Channel and server delivery give the same result
+describe('Property 24: Channel and server delivery give the same result', () => {
+  // The server path tested here is `applyRemote` from `createUpdateChannel`,
+  // the entry the SyncSession will use. The SyncSession does not exist yet; the
+  // session-level check (an update arriving from the sync server) is deferred
+  // to task 12.
+  it('applyUpdate (CHANNEL) and applyRemote (SERVER) on identical Replicas give the same state, notifications and errors', () => {
+    // **Validates: Requirements 8.8**
+    const counts: Record<string, number> = {
+      full: 0,
+      diff: 0,
+      single: 0,
+      merge: 0,
+      changed: 0,
+      unchanged: 0,
+      records: 0,
+      textDelete: 0,
+      pending: 0,
+    };
+
+    fc.assert(
+      fc.property(
+        historyArb,
+        fc.boolean(),
+        historyArb,
+        fc.boolean(),
+        fc.nat(),
+        updateKindArb,
+        skipArb,
+        fc.integer({ min: 1, max: 6 }),
+        fc.boolean(),
+        (baseHistory, sFromBase, sHistory, textTail, prefixN, kind, skip, mergeLen, reverse) => {
+          const base = newReplica('device-base', 10);
+          const s = newReplica('device-s', 3);
+          const x = newBoundReplica('device-x', 4);
+          const y = newBoundReplica('device-y', 5);
+          try {
+            // Base state, and the source S, optionally on top of it.
+            for (const e of baseHistory) applyEdit(base.engine, e);
+            if (sFromBase) s.channel.applyUpdate(base.channel.exportUpdates());
+
+            // S's own edits, capturing each LOCAL update in order.
+            const captured: Uint8Array[] = [];
+            const offCapture = s.channel.onLocalUpdate((u) => captured.push(u));
+            for (const e of sHistory) applyEdit(s.engine, e);
+            // Random text edits rarely delete anything, so half the runs end
+            // with an insert and a partial delete of the root notes.
+            if (textTail) {
+              applyEdit(s.engine, { k: 'notesInsert', at: 0, s: 'ghost' });
+              applyEdit(s.engine, { k: 'notesDelete', at: 1, len: 2 });
+            }
+            offCapture();
+
+            // The base also holds a prefix of S's updates; all of them means
+            // X and Y already hold every update S can produce.
+            const p = prefixN % (captured.length + 1);
+            for (const u of captured.slice(0, p)) base.channel.applyUpdate(u);
+            const heldAlready = p === captured.length;
+
+            // X and Y are identical by state: both built from the same full export.
+            const baseExport = base.channel.exportUpdates();
+            x.channel.applyUpdate(baseExport);
+            y.channel.applyUpdate(baseExport);
+            expect(snapshot(x)).toEqual(snapshot(y));
+
+            // The update under test. Single and merged updates need captured
+            // updates; with none, the full export is used instead.
+            let used = kind;
+            if ((kind === 'single' || kind === 'merge') && captured.length === 0) used = 'full';
+            let update: Uint8Array;
+            const start = Math.min(p + skip, captured.length - 1);
+            switch (used) {
+              case 'full':
+                update = s.channel.exportUpdates();
+                break;
+              case 'diff':
+                update = s.channel.exportUpdates(x.channel.stateSummary());
+                break;
+              case 'single':
+                update = captured[start]!;
+                break;
+              default: {
+                // Y.mergeUpdates over a contiguous run of captured updates, in
+                // capture order or reversed.
+                const slice = captured.slice(start, start + mergeLen);
+                update = Y.mergeUpdates(reverse ? slice.reverse() : slice);
+              }
+            }
+            counts[used]!++;
+
+            // Apply: X through the channel, Y through the server path.
+            const ox = observe(x);
+            const oy = observe(y);
+            const del = trackTextDeletes(x.engine);
+            x.channel.applyUpdate(update);
+            const xAfterApply = { calls: ox.seen.subscriberCalls, snap: ox.seen.lastSnapshot, values: x.engine.values() };
+            y.applyRemote(update);
+            const yAfterApply = { calls: oy.seen.subscriberCalls, snap: oy.seen.lastSnapshot, values: y.engine.values() };
+            del.stop();
+            ox.stop();
+            oy.stop();
+
+            // Same state on both.
+            const sx = snapshot(x);
+            const sy = snapshot(y);
+            expect(sx.values).toEqual(sy.values);
+            expect(sx.conflicts).toEqual(sy.conflicts);
+            expect(sx.summary).toEqual(sy.summary);
+
+            // Only the origin differs: CHANNEL on X, SERVER on Y.
+            const changed = ox.seen.origins.length > 0;
+            expect(oy.seen.origins.length).toBe(ox.seen.origins.length);
+            for (const o of ox.seen.origins) expect(o).toBe(CHANNEL);
+            for (const o of oy.seen.origins) expect(o).toBe(SERVER);
+            expect(ox.seen.local).toBe(ox.seen.origins.length);
+            expect(oy.seen.local).toBe(0);
+            if (heldAlready) expect(changed).toBe(false);
+
+            // Subscribers were notified before each apply returned, exactly
+            // when the doc changed, with the Replica's values right after.
+            expect(xAfterApply.calls).toBe(yAfterApply.calls);
+            expect(xAfterApply.calls > 0).toBe(changed);
+            if (changed) {
+              expect(xAfterApply.snap).toEqual(xAfterApply.values);
+              expect(yAfterApply.snap).toEqual(yAfterApply.values);
+            }
+
+            // Same onError events; none for valid kit updates.
+            expect(ox.seen.errors).toEqual(oy.seen.errors);
+            expect(ox.seen.errors).toEqual([]);
+
+            // Re-applying through the other path changes nothing.
+            const wx = watch(x);
+            const wy = watch(y);
+            x.applyRemote(update);
+            y.channel.applyUpdate(update);
+            wx.stop();
+            wy.stop();
+            expect(wx.seen).toEqual({ updates: 0, subscribers: 0, local: 0 });
+            expect(wy.seen).toEqual({ updates: 0, subscribers: 0, local: 0 });
+            expect(snapshot(x)).toEqual(sx);
+            expect(snapshot(y)).toEqual(sy);
+
+            counts[changed ? 'changed' : 'unchanged']!++;
+            if (Object.keys(x.engine.values().items).length > 0) counts['records']!++;
+            if (del.hit()) counts['textDelete']!++;
+            if (x.engine.ydoc.store.pendingStructs !== null) counts['pending']!++;
+          } finally {
+            base.engine.destroy();
+            s.engine.destroy();
+            x.engine.destroy();
+            y.engine.destroy();
+          }
+        },
+      ),
+      { seed: 0x2026_1057, numRuns: 200 },
+    );
+
+    // Floors are about half the counts measured for this seed (shown after
+    // each floor). `pending` (an update applied ahead of the updates it
+    // depends on, 10 runs) is counted for information and has no floor.
+    const floors: Readonly<Record<string, number>> = {
+      full: 32, // 65
+      diff: 24, // 49
+      single: 21, // 43
+      merge: 21, // 43
+      changed: 65, // 130
+      unchanged: 35, // 70
+      records: 73, // 146
+      textDelete: 33, // 67
+    };
+    for (const [label, floor] of Object.entries(floors)) expect(counts[label]!, label).toBeGreaterThanOrEqual(floor);
+  }, 240_000);
+});

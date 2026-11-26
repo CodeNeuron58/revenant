@@ -163,7 +163,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/doc-engine.test.ts`: `crypto.randomUUID` spy proves record ids are made on the device (4.8); every edit call returns synchronously and subscribers were notified before it returned (4.6, 4.7)
     - _Requirements: 4.6, 4.7, 4.8_
 
-- [ ] 6. Update_Channel
+- [x] 6. Update_Channel
   - [x] 6.1 Implement `src/update-channel.ts`
     - `stateSummary()` (`Y.encodeStateVector`), `exportUpdates(summary?)` (`Y.encodeStateAsUpdate`), `applyUpdate(bytes)` with origin `CHANNEL`, `onLocalUpdate(cb)` for origins `LOCAL` and `CHANNEL`
     - Validate a summary by decoding, checking every clock is a non-negative safe integer, and re-encoding to the same bytes; otherwise throw `InvalidStateSummaryError`
@@ -177,7 +177,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 8.4, 8.5, 8.11**
     - `src/update-channel.props.test.ts`, fixed seed
 
-  - [ ]* 6.3 Write property test for channel and server delivery
+  - [x]* 6.3 Write property test for channel and server delivery
     - **Property 24: Channel and server delivery give the same result**
     - **Validates: Requirements 8.8**
     - Compare `applyUpdate` with `applyRemote` on identical Replicas
