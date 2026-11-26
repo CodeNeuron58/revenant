@@ -89,7 +89,11 @@ flowchart TB
 ### Open sequence (render from local first)
 
 1. `openDoc(definition, { roomId, serverUrl? })` returns a `RevenantDoc` synchronously. Field values read as schema defaults until ready.
-2. The kit reads or creates the Device_Id in the kit meta DB (Req 4.11).
+2. Before it creates the engine, `openDoc` takes the Device_Id synchronously from `localStorage` key `revenant.deviceId` (user decision 3). IndexedDB stays the stored record; `localStorage` is only the synchronous copy, so the first edit already carries the real Device_Id (Req 4.11).
+   - The key holds an id: the engine uses it at once and edits work immediately.
+   - The key is empty: generate one id with `crypto.randomUUID()`, write it to the key, and use it. A first visit has no earlier claims, so nothing is mislabeled.
+   - `localStorage` is missing or throws (for example in unit tests): keep one id in memory for the session. Never throw.
+   - The kit meta DB is still read, without generating a second id: `getOrCreateDeviceId(chosenId)` receives the id `openDoc` already chose. If the meta DB has none, it stores that id. If it has the same id, nothing changes. If it has a different id, the meta DB wins for later opens: that id is copied into `localStorage` and the meta DB is not overwritten. This session keeps the id it started with; the Device_Id never changes during a session.
 3. The LocalStore opens `IndexeddbPersistence(roomId, ydoc)` and loads the pending-change rows for the room. It waits for `whenSynced`, a load error, or a 1.5 s timeout, whichever comes first.
 4. The UnsentTracker reconciles the loaded rows against the local state vector, then the kit publishes the Unsent_Count (Req 6.4).
 5. The kit resolves `doc.ready` and fires `onReady` exactly once (Req 4.2, 4.3, 4.9).
@@ -364,7 +368,7 @@ Rules:
 ### LocalStore (`src/local-store.ts`, `src/kit-meta-db.ts`)
 
 - **Room data:** y-indexeddb `IndexeddbPersistence(roomId, ydoc)` persists every Yjs update as it happens, well within 1 s (Req 4.4).
-- **Kit meta DB:** a raw IndexedDB database `revenant-kit` with stores `device` (key `deviceId`) and `pending` (key `[roomId, clientId]`, index on `roomId`). It holds the Device_Id (Req 4.11) and the UnsentTracker rows.
+- **Kit meta DB:** a raw IndexedDB database `revenant-kit` with stores `device` (key `deviceId`) and `pending` (key `[roomId, clientId]`, index on `roomId`). It holds the Device_Id (Req 4.11) and the UnsentTracker rows. The Device_Id also has a synchronous copy in `localStorage` key `revenant.deviceId`; see the open sequence, step 2.
 - **Load (Req 4.1–4.3, 4.9):** race `whenSynced` against IndexedDB open errors and a 1.5 s timeout. A timeout or an error sets `StorageFailure { kind: 'load', message }`, keeps the doc editable in memory, and signals ready. If y-indexeddb completes later, its state merges in and subscribers are notified.
 - **Write health and retry (Req 4.10, 6.10):** y-indexeddb does not report per-update write errors, so every tracker row write doubles as a health probe. When a write rejects, the store sets `StorageFailure { kind: 'save' }` and starts a 5 s retry timer. A retry is also triggered by each new Local_Change. A retry calls y-indexeddb's `storeState(persistence, true)`, which writes the full merged state and so covers any update whose own write was lost, and then rewrites the tracker rows. The first successful retry clears the failure.
 - **Flush (Req 4.12):** cancels debounce timers, writes the tracker rows, calls `storeState(persistence, true)`, and resolves when both settle.
@@ -650,7 +654,7 @@ For any seed, Replica count from 2 to 8 and operation count from 1 to 500, two r
 | Invalid bytes to the Update_Channel | `InvalidUpdateError` / `InvalidStateSummaryError` thrown | Nothing changes (Req 8.7, 8.9). Exception: bytes that decode but fail while Yjs applies them also raise `InvalidUpdateError`, and the document may then hold part of that update, because Yjs has no rollback. |
 | IndexedDB unavailable, or load fails or times out | `storageFailure: { kind: 'unavailable' \| 'load' }` | Ready with defaults, editing in memory (Req 4.9) |
 | IndexedDB write fails | `storageFailure: { kind: 'save' }` | Retry every 5 s and on each change, cleared on success (Req 4.10, 6.10) |
-| Device_Id store unavailable | In-memory Device_Id for the session, `storageFailure` set | A new Device_Id on the next open. Claims stay deterministic. |
+| Device_Id store unavailable | `localStorage` copy used if present, otherwise an in-memory Device_Id for the session; `storageFailure` set | A new Device_Id on the next open only if both stores are empty. Claims stay deterministic. |
 | Socket error, close, heartbeat timeout, browser offline | `connection: 'offline'` | Backoff retry, nothing discarded (Req 5.5) |
 | Claim when a winner is already visible | `ClaimResult { ok: false, reason: 'already-claimed' }` | No write |
 
