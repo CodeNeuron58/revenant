@@ -10,7 +10,9 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { allPolicies } from '../test/fixtures/all-policies.doc';
 import { DocEngine } from './doc-engine';
+import { MemoryLocalStore } from './memory-local-store';
 import { CHANNEL, SERVER } from './origins';
+import { createUnsentTracker } from './unsent-tracker';
 import { createUpdateChannel } from './update-channel';
 
 function newReplica(deviceId: string, clientId: number) {
@@ -574,6 +576,159 @@ describe('Property 24: Channel and server delivery give the same result', () => 
       unchanged: 35, // 70
       records: 73, // 146
       textDelete: 33, // 67
+    };
+    for (const [label, floor] of Object.entries(floors)) expect(counts[label]!, label).toBeGreaterThanOrEqual(floor);
+  }, 240_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 14
+// ---------------------------------------------------------------------------
+
+/** Origin for loaded updates on reload, standing in for the storage provider's origin. */
+const LOADED = Symbol('test:loaded');
+
+/**
+ * 0 to 200 edits. `size: 'max'` lets lengths reach 200 (the default size caps
+ * generated arrays far below that), and the empty history has its own branch.
+ */
+const longHistoryArb = fc.oneof(
+  { arbitrary: fc.constant([] as Edit[]), weight: 1 },
+  { arbitrary: fc.array(editArb, { minLength: 1, maxLength: 200, size: 'max' }), weight: 6 },
+);
+
+// Feature: kit-local-first-sync, Property 14: Full-state export round-trips
+describe('Property 14: Full-state export round-trips', () => {
+  it('a full export into an empty Replica, and a save/reload through a MemoryLocalStore, give the same values and conflicts', async () => {
+    // **Validates: Requirements 4.5, 8.6, 8.10**
+    const roomId = 'room-p14';
+    const counts: Record<string, number> = {
+      ops150: 0,
+      empty: 0,
+      conflicts: 0,
+      fullState: 0,
+      records: 0,
+      textDelete: 0,
+    };
+
+    await fc.assert(
+      fc.asyncProperty(
+        longHistoryArb,
+        // An early split often comes before S's first claim, so the two
+        // sides' claims stay concurrent.
+        fc.oneof(fc.nat(8), fc.nat()),
+        fc.nat(15),
+        fc.boolean(),
+        fc.option(fc.nat(), { nil: undefined }),
+        async (edits, splitN, peerLenN, peerClaims, fullAtN) => {
+          // Edits [0, split) on S, then S's state goes to the peer P;
+          // [split, split + peerLen) on P, the rest on S; then P merges into
+          // S through the channel. Claims made on both sides after the split
+          // are concurrent, which is how `conflicts()` becomes non-empty.
+          const split = splitN % (edits.length + 1);
+          const peerLen = Math.min(peerLenN, edits.length - split);
+          const peerEdits = edits.slice(split, split + peerLen);
+          if (peerClaims && peerEdits.length > 0) peerEdits[0] = { k: 'claimLead' };
+          const sEdits = [...edits.slice(0, split), ...edits.slice(split + peerLen)];
+          // With `peerClaims`, both sides claim the lead right after the split.
+          if (peerClaims && peerEdits.length > 0 && split < sEdits.length) sEdits[split] = { k: 'claimLead' };
+          // `fullAt` is a position in S's edits (0..sEdits.length, the last
+          // one being after the merge) where the store also gets a full state.
+          const fullAt = fullAtN === undefined ? undefined : fullAtN % (sEdits.length + 1);
+
+          const s = newReplica('device-s', 3);
+          const p = newReplica('device-p', 2);
+          const r = newReplica('device-r', 7);
+          const tracker = createUnsentTracker(s.engine);
+          const store = new MemoryLocalStore();
+          const writes: Promise<void>[] = [];
+          const onUpdate = (u: Uint8Array) => writes.push(store.saveUpdate(roomId, u));
+          s.engine.ydoc.on('update', onUpdate);
+          const del = trackTextDeletes(s.engine);
+          let reloaded: Engine | undefined;
+          let reloadedTracker: ReturnType<typeof createUnsentTracker> | undefined;
+          try {
+            const sEdit = (i: number) => {
+              if (i === fullAt) writes.push(store.storeFullState(roomId, Y.encodeStateAsUpdate(s.engine.ydoc)));
+              applyEdit(s.engine, sEdits[i]!);
+            };
+            for (let i = 0; i < split; i++) sEdit(i);
+            p.channel.applyUpdate(s.channel.exportUpdates());
+            for (const e of peerEdits) applyEdit(p.engine, e);
+            for (let i = split; i < sEdits.length; i++) sEdit(i);
+            s.channel.applyUpdate(p.channel.exportUpdates());
+            if (fullAt === sEdits.length) {
+              writes.push(store.storeFullState(roomId, Y.encodeStateAsUpdate(s.engine.ydoc)));
+            }
+            writes.push(store.writePendingRows(roomId, tracker.toRows(roomId)));
+            await Promise.all(writes);
+            del.stop();
+
+            const sValues = s.engine.values();
+            const sConflicts = s.engine.conflicts();
+            const sSummary = s.channel.stateSummary();
+            if (edits.length >= 150) counts['ops150']!++;
+            if (edits.length === 0) counts['empty']!++;
+            if (sConflicts.length > 0) counts['conflicts']!++;
+            if (fullAt !== undefined) counts['fullState']!++;
+            if (Object.keys(sValues.items).length > 0) counts['records']!++;
+            if (del.hit()) counts['textDelete']!++;
+
+            // Channel path: full export into an empty Replica.
+            r.channel.applyUpdate(s.channel.exportUpdates());
+            expect(r.engine.values()).toEqual(sValues);
+            expect(r.engine.conflicts()).toEqual(sConflicts);
+            expect(r.channel.stateSummary()).toEqual(sSummary);
+
+            // LocalStore path: reload into a fresh engine with a new client id.
+            const loaded = await store.load(roomId);
+            const fresh = new DocEngine(allPolicies, { deviceId: 'device-s' });
+            reloaded = fresh;
+            reloadedTracker = createUnsentTracker(fresh);
+            for (const u of loaded.updates) Y.applyUpdate(fresh.ydoc, u, LOADED);
+            reloadedTracker.fromRows(loaded.pendingRows, Y.encodeStateVector(fresh.ydoc));
+            expect(fresh.ydoc.clientID).not.toBe(s.engine.ydoc.clientID);
+            expect(fresh.values()).toEqual(sValues);
+            expect(fresh.conflicts()).toEqual(sConflicts);
+            expect(Y.encodeStateVector(fresh.ydoc)).toEqual(sSummary);
+            expect(reloadedTracker.unsentCount()).toBe(tracker.unsentCount());
+            expect(reloadedTracker.toRows(roomId)).toEqual(tracker.toRows(roomId));
+
+            // No operations: both paths give the schema defaults.
+            if (edits.length === 0) {
+              const blank = new DocEngine(allPolicies, { deviceId: 'device-blank' });
+              try {
+                expect(r.engine.values()).toEqual(blank.values());
+                expect(fresh.values()).toEqual(blank.values());
+                expect(fresh.conflicts()).toEqual([]);
+              } finally {
+                blank.destroy();
+              }
+            }
+          } finally {
+            s.engine.ydoc.off('update', onUpdate);
+            del.stop();
+            tracker.destroy();
+            reloadedTracker?.destroy();
+            reloaded?.destroy();
+            s.engine.destroy();
+            p.engine.destroy();
+            r.engine.destroy();
+          }
+        },
+      ),
+      { seed: 0x2026_105b, numRuns: 200 },
+    );
+
+    // Floors are about half the counts measured for this seed (shown after
+    // each floor), so a generator change that starves a case fails here.
+    const floors: Readonly<Record<string, number>> = {
+      ops150: 20, // 41
+      empty: 15, // 30
+      conflicts: 29, // 59
+      fullState: 85, // 171
+      records: 81, // 162
+      textDelete: 67, // 135
     };
     for (const [label, floor] of Object.entries(floors)) expect(counts[label]!, label).toBeGreaterThanOrEqual(floor);
   }, 240_000);

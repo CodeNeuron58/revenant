@@ -210,7 +210,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 7.2**
     - `src/sync-status.props.test.ts`, fixed seed
 
-- [ ] 9. Local_Store
+- [x] 9. Local_Store
   - [x] 9.1 Define the Local_Store interface, the in-memory store and save-failure handling
     - `src/local-store.ts`: interface for load (Yjs state and pending rows), per-update save, pending-row writes, Device_Id get/create, `storeFullState`, `flush`, `close`
     - `src/memory-local-store.ts`: in-memory implementation with failure injection (fail load, fail next N saves, unavailable), used by Vitest and the chaos harness instead of IndexedDB
@@ -231,7 +231,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/storage-health.test.ts` with the in-memory store and Vitest fake timers: failure sets `storageFailure`, retries at 5 s and on the next change, clears on success, and the change stays in memory
     - _Requirements: 4.10, 6.10_
 
-  - [ ]* 9.5 Write property test for full-state round trips
+  - [x]* 9.5 Write property test for full-state round trips
     - **Property 14: Full-state export round-trips**
     - **Validates: Requirements 4.5, 8.6, 8.10**
     - `src/update-channel.props.test.ts`; cover both `exportUpdates()` into an empty Replica and save-then-reload through the in-memory Local_Store, 0 to 200 operations across every policy
