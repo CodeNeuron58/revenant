@@ -540,3 +540,334 @@ describe('Property 19: Unsent_Count matches a confirmation model', () => {
 function bytesEqual(x: Uint8Array, y: Uint8Array): boolean {
   return x.length === y.length && x.every((v, i) => v === y[i]);
 }
+
+// ---------------------------------------------------------------------------
+// Property 20
+// ---------------------------------------------------------------------------
+
+const ROOM = 'camp-7';
+/** Origin of the persisted doc applied on reopen, as y-indexeddb would. Not LOCAL, so the tracker ignores it. */
+const RESTORE = Symbol('test:indexeddb-restore');
+/** A client id that never writes in these runs, so it is never in a local state vector. */
+const ABSENT_CLIENT = 999_999;
+
+/**
+ * The same device reopened with a new Yjs client id. `deviceId` stays
+ * `device-a` (Req 4.11); record ids get a per-generation prefix so a new
+ * engine never reuses an id the old one created.
+ */
+function reopenEngine(clientId: number): Engine {
+  let clock = 100_000 * clientId;
+  let ids = 0;
+  return new DocEngine(allPolicies, {
+    deviceId: 'device-a',
+    clientId,
+    now: () => ++clock,
+    uuid: () => `device-a-g${clientId}-uuid-${++ids}`,
+  });
+}
+
+// Malformed persisted rows. Client id 0 is valid, so it is not a bad client id.
+const badClockArb = fc.oneof(
+  fc.constant(0),
+  fc.integer({ min: -1000, max: -1 }),
+  fc.integer({ min: 1, max: 1000 }).map((n) => n + 0.5),
+  fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53),
+  fc.string({ maxLength: 3 }),
+  fc.constantFrom(null, undefined, true, [1], {}),
+);
+const badClientIdArb = fc.oneof(
+  fc.integer({ min: -1000, max: -1 }),
+  fc.integer({ min: 0, max: 1000 }).map((n) => n + 0.5),
+  fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53),
+  fc.string({ maxLength: 3 }),
+  fc.constantFrom(null, true, [1], {}),
+);
+const malformedArb = fc.oneof(
+  fc.record({
+    k: fc.constant('notObject' as const),
+    v: fc.oneof(fc.constantFrom(null, undefined, true, [1, [2, 3]]), fc.integer(), fc.string({ maxLength: 4 })),
+  }),
+  fc.record({
+    k: fc.constant('badClientId' as const),
+    clientId: badClientIdArb,
+    clocks: fc.array(fc.integer({ min: 1, max: 50 }), { maxLength: 3 }),
+  }),
+  fc.record({
+    k: fc.constant('missingClientId' as const),
+    clocks: fc.array(fc.integer({ min: 1, max: 50 }), { minLength: 1, maxLength: 3 }),
+  }),
+  fc.record({
+    k: fc.constant('clocksNotArray' as const),
+    slot: fc.nat(),
+    clocks: fc.oneof(fc.constantFrom(null, undefined, { 0: 1, length: 1 }), fc.integer({ min: 1, max: 50 }), fc.string({ maxLength: 3 })),
+  }),
+  fc.record({
+    k: fc.constant('badClocks' as const),
+    slot: fc.nat(),
+    clocks: fc.array(badClockArb, { minLength: 1, maxLength: 4 }),
+  }),
+);
+type Malformed = typeof malformedArb extends fc.Arbitrary<infer T> ? T : never;
+
+/** Builds a malformed row. `ids` are real client ids, so a bad-clocks row targets a client the vector knows. */
+function buildMalformed(m: Malformed, ids: readonly number[]): unknown {
+  switch (m.k) {
+    case 'notObject':
+      return m.v;
+    case 'badClientId':
+      return { roomId: ROOM, clientId: m.clientId, clocks: m.clocks };
+    case 'missingClientId':
+      return { roomId: ROOM, clocks: m.clocks };
+    case 'clocksNotArray':
+    case 'badClocks':
+      return { roomId: ROOM, clientId: ids[m.slot % ids.length]!, clocks: m.clocks };
+  }
+}
+
+/** How one reload goes wrong: lost IndexedDB writes, and extra rows mixed into the saved ones. */
+const reloadPlanArb = fc.record({
+  /** When set, the last `lostRaw % (log length + 1)` doc writes never reached IndexedDB. */
+  loseWrites: fc.boolean(),
+  lostRaw: fc.nat(),
+  malformed: fc.array(malformedArb, { maxLength: 4 }),
+  /** Each pick copies a saved row with its clocks doubled and reversed. */
+  dups: fc.array(fc.nat(), { maxLength: 3 }),
+  positions: fc.array(fc.nat(), { minLength: 1, maxLength: 8 }),
+});
+type ReloadPlan = typeof reloadPlanArb extends fc.Arbitrary<infer T> ? T : never;
+
+interface Row {
+  readonly roomId: string;
+  readonly clientId: number;
+  readonly clocks: readonly number[];
+}
+const byClient = (rows: readonly Row[]): Row[] => [...rows].sort((a, b) => a.clientId - b.clientId);
+const sumClocks = (rows: readonly Row[]): number => rows.reduce((n, r) => n + r.clocks.length, 0);
+
+// Feature: kit-local-first-sync, Property 20: Unsent_Count survives reload
+describe('Property 20: Unsent_Count survives reload', () => {
+  it('saved rows loaded over the reopened doc restore the count and clocks, dropping clocks the doc lacks', () => {
+    // **Validates: Requirements 6.4**
+    // Number of runs in which each case occurred at least once.
+    const counts: Record<string, number> = {
+      multiClientPending: 0,
+      clocksDropped: 0,
+      clientMissingFromVector: 0,
+      malformedRows: 0,
+      duplicateRows: 0,
+      zeroPending: 0,
+    };
+
+    fc.assert(
+      fc.property(
+        fc.record({
+          steps1: fc.array(stepArb, { maxLength: 40 }),
+          plan1: reloadPlanArb,
+          steps2: fc.array(stepArb, { maxLength: 25 }),
+          plan2: reloadPlanArb,
+        }),
+        ({ steps1, plan1, steps2, plan2 }) => {
+          const d = newEngine('device-d', 2);
+          const e = newEngine('device-e', 3);
+          const eChannel = createUpdateChannel(e).channel;
+          const server = newServer();
+          d.ydoc.on('update', (u: Uint8Array, origin: unknown) => {
+            if (origin === LOCAL) server.receive(u, 'device-d');
+          });
+          let wall = 5000;
+          const seen = new Set<string>();
+          const engines: Engine[] = [d, e];
+
+          /** One app session of device A: engine, channel, tracker and what it would persist. */
+          const open = (clientId: number, persisted: Uint8Array | null) => {
+            const engine = clientId === 1 ? newEngine('device-a', 1) : reopenEngine(clientId);
+            engines.push(engine);
+            // Every update the doc emits, in order: what y-indexeddb writes.
+            const log: Uint8Array[] = [];
+            engine.ydoc.on('update', (u: Uint8Array) => log.push(u));
+            if (persisted !== null) Y.applyUpdate(engine.ydoc, persisted, RESTORE);
+            const outbox: Uint8Array[] = [];
+            engine.ydoc.on('update', (u: Uint8Array, origin: unknown) => {
+              if (origin === LOCAL) outbox.push(u);
+            });
+            const binding = createUpdateChannel(engine);
+            const tracker = createUnsentTracker(engine, { now: () => ++wall });
+            let notified = 0;
+            tracker.onChange(() => notified++);
+            return { engine, log, outbox, binding, tracker, notified: () => notified };
+          };
+          type Session = ReturnType<typeof open>;
+
+          /** Property 19's schedule without its model checks. */
+          const run = (s: Session, steps: readonly Step[]): void => {
+            const delivered: Record<Source, Uint8Array[]> = { client: [], 'device-d': [] };
+            const deliver = (bytes: Uint8Array): void => {
+              s.binding.applyRemote(bytes);
+              s.tracker.onServerUpdate(bytes);
+            };
+            for (const step of steps) {
+              switch (step.k) {
+                case 'localEdit':
+                  if (step.group) s.engine.transact(() => step.edits.forEach((ed) => applyEdit(s.engine, ed)));
+                  else applyEdit(s.engine, step.edits[0]!);
+                  break;
+                case 'remoteEdit':
+                  applyEdit(d, step.edit);
+                  break;
+                case 'clientSends':
+                  if (server.isConnected()) for (const u of s.outbox.splice(0, step.n)) server.receive(u, 'client');
+                  break;
+                case 'deliverEcho':
+                case 'deliverServerUpdate': {
+                  if (!server.isConnected()) break;
+                  const from: Source = step.k === 'deliverEcho' ? 'client' : 'device-d';
+                  if (step.dup) {
+                    const list = delivered[from];
+                    if (list.length > 0) deliver(list[step.i % list.length]!);
+                    break;
+                  }
+                  const inbox = server.inbox();
+                  const idx = inbox.map((m, j) => (m.from === from ? j : -1)).filter((j) => j >= 0);
+                  if (idx.length === 0) break;
+                  const [m] = inbox.splice(idx[step.i % idx.length]!, 1);
+                  delivered[from].push(m!.bytes);
+                  deliver(m!.bytes);
+                  break;
+                }
+                case 'stepOne': {
+                  server.connect();
+                  const current = server.stateVector();
+                  const older = server.history.filter((h) => !bytesEqual(h, current));
+                  s.tracker.onServerStepOne(step.stale && older.length > 0 ? older[step.i % older.length]! : current);
+                  break;
+                }
+                case 'disconnect':
+                  server.disconnect();
+                  s.tracker.onDisconnect();
+                  break;
+                case 'channelApply':
+                  applyEdit(e, step.edit);
+                  s.binding.channel.applyUpdate(eChannel.exportUpdates(s.binding.channel.stateSummary()));
+                  break;
+              }
+            }
+          };
+
+          /** Closes `old`, reopens device A as `clientId` from what IndexedDB holds, and checks the restore. */
+          const reload = (old: Session, clientId: number, plan: ReloadPlan) => {
+            server.disconnect();
+            old.tracker.onDisconnect();
+            const saved = old.tracker.toRows(ROOM);
+            const oldCount = old.tracker.unsentCount();
+            expect(sumClocks(saved)).toBe(oldCount);
+            const oldSV = Y.decodeStateVector(Y.encodeStateVector(old.engine.ydoc));
+            const lost = plan.loseWrites ? plan.lostRaw % (old.log.length + 1) : 0;
+            const persisted =
+              lost === 0
+                ? Y.encodeStateAsUpdate(old.engine.ydoc)
+                : Y.mergeUpdates(old.log.slice(0, old.log.length - lost));
+            old.tracker.destroy();
+
+            const s = open(clientId, persisted);
+            const localSV = Y.encodeStateVector(s.engine.ydoc);
+            const local = Y.decodeStateVector(localSV);
+            if (lost === 0) expect(local).toEqual(oldSV);
+
+            // Expected: every saved clock the reopened doc holds, nothing else.
+            const expected = saved
+              .map((r) => ({ ...r, clocks: r.clocks.filter((c) => c <= (local.get(r.clientId) ?? 0)) }))
+              .filter((r) => r.clocks.length > 0);
+            const expectedCount = sumClocks(expected);
+            if (lost === 0) {
+              expect(byClient(expected)).toEqual(byClient(saved));
+              expect(expectedCount).toBe(oldCount);
+            }
+
+            // Rows as read back from IndexedDB (structured clone), with extras mixed in.
+            const ids = [...new Set([...local.keys(), ...saved.map((r) => r.clientId)])];
+            const extras: unknown[] = [
+              ...plan.malformed.map((m) => buildMalformed(m, ids.length > 0 ? ids : [1])),
+              ...(saved.length === 0
+                ? []
+                : plan.dups.map((p) => {
+                    const r = saved[p % saved.length]!;
+                    return { roomId: ROOM, clientId: r.clientId, clocks: [...r.clocks, ...r.clocks].reverse() };
+                  })),
+              { roomId: ROOM, clientId: ABSENT_CLIENT, clocks: [1, 2, 3] },
+            ];
+            const rows: unknown[] = structuredClone(saved);
+            extras.forEach((x, i) => rows.splice(plan.positions[i % plan.positions.length]! % (rows.length + 1), 0, x));
+
+            const n0 = s.notified();
+            expect(() => s.tracker.fromRows(rows, localSV)).not.toThrow();
+            // No pending accessor exists: `toRows` is the pending map, one row per client, clocks ascending.
+            const restored = s.tracker.toRows(ROOM);
+            expect(byClient(restored)).toEqual(byClient(expected));
+            expect(s.tracker.unsentCount()).toBe(expectedCount);
+            for (const r of restored) for (const c of r.clocks) expect(c).toBeLessThanOrEqual(local.get(r.clientId) ?? 0);
+            expect(restored.some((r) => r.clientId === ABSENT_CLIENT)).toBe(false);
+            expect(s.notified() - n0).toBe(expectedCount > 0 ? 1 : 0);
+            // No step 1 yet: loading rows is not a sync.
+            expect(s.tracker.lastSyncAt()).toBeNull();
+
+            // Loading the same rows again adds nothing.
+            expect(() => s.tracker.fromRows(rows, localSV)).not.toThrow();
+            expect(byClient(s.tracker.toRows(ROOM))).toEqual(byClient(expected));
+            expect(s.tracker.unsentCount()).toBe(expectedCount);
+            expect(s.notified() - n0).toBe(expectedCount > 0 ? 1 : 0);
+            expect(s.tracker.lastSyncAt()).toBeNull();
+
+            if (new Set(saved.map((r) => r.clientId)).size >= 2) seen.add('multiClientPending');
+            if (expectedCount < oldCount) seen.add('clocksDropped');
+            if (saved.some((r) => !local.has(r.clientId))) seen.add('clientMissingFromVector');
+            if (plan.malformed.length > 0) seen.add('malformedRows');
+            if (saved.length > 0 && plan.dups.length > 0) seen.add('duplicateRows');
+            if (oldCount === 0) seen.add('zeroPending');
+            return { s, persisted, expectedCount };
+          };
+
+          try {
+            const first = open(1, null);
+            run(first, steps1);
+            const { s: second } = reload(first, 11, plan1);
+            run(second, steps2);
+            const { s: third, persisted, expectedCount } = reload(second, 12, plan2);
+
+            // The reopened tracker keeps working: a new Local_Change adds one.
+            third.engine.fields.headcount.increment(1);
+            const newClock = Y.getState(third.engine.ydoc.store, 12);
+            expect(third.tracker.unsentCount()).toBe(expectedCount + 1);
+            expect(third.tracker.toRows(ROOM).find((r) => r.clientId === 12)?.clocks).toEqual([newClock]);
+
+            // The server gets the restored doc, then its step 1 confirms every restored clock and not the new one.
+            server.connect();
+            server.receive(persisted, 'client');
+            third.tracker.onServerStepOne(server.stateVector());
+            expect(third.tracker.unsentCount()).toBe(1);
+            expect(third.tracker.toRows(ROOM)).toEqual([{ roomId: ROOM, clientId: 12, clocks: [newClock] }]);
+            expect(third.tracker.lastSyncAt()).toBe(expectedCount > 0 ? wall : null);
+            third.tracker.destroy();
+            for (const label of seen) counts[label]!++;
+          } finally {
+            for (const en of engines) en.destroy();
+            server.doc.destroy();
+          }
+        },
+      ),
+      { seed: 0x2026_1059, numRuns: 200 },
+    );
+
+    // Floors are about half the runs measured for this seed (shown after
+    // each floor), so a generator change that starves a case fails here.
+    const floors: Readonly<Record<string, number>> = {
+      multiClientPending: 18, // 36
+      clocksDropped: 37, // 74
+      clientMissingFromVector: 29, // 59
+      malformedRows: 95, // 190
+      duplicateRows: 59, // 118
+      zeroPending: 58, // 116
+    };
+    for (const [label, floor] of Object.entries(floors)) expect(counts[label]!, label).toBeGreaterThanOrEqual(floor);
+  }, 240_000);
+});

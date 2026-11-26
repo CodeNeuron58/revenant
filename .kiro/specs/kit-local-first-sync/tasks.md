@@ -182,7 +182,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 8.8**
     - Compare `applyUpdate` with `applyRemote` on identical Replicas
 
-- [ ] 7. UnsentTracker (depends on the server contract from task 2.1)
+- [x] 7. UnsentTracker (depends on the server contract from task 2.1)
   - [x] 7.1 Implement `src/unsent-tracker.ts`
     - `pending: Map<clientId, number[]>` of end clocks; on `afterTransaction` with origin `LOCAL` push `after[clientId]` when it advanced; ignore every other origin
     - `onServerStepOne(sv)` replaces `serverSV`; `onServerUpdate(update)` raises `serverSV` from `Y.parseUpdateMeta(update).to`; `confirm()` removes covered entries permanently, keeps the count at zero or above, and sets `lastSyncAt` when anything was removed
@@ -196,7 +196,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 6.2, 6.3, 6.6, 6.7, 6.8, 6.9**
     - `src/unsent-tracker.props.test.ts`, fixed seed; include stale step 1 vectors and duplicate echoes
 
-  - [ ]* 7.3 Write property test for tracker reload
+  - [x]* 7.3 Write property test for tracker reload
     - **Property 20: Unsent_Count survives reload**
     - **Validates: Requirements 6.4**
 
