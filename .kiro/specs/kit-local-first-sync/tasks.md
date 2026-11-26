@@ -145,7 +145,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Clamp a merged counter outside the safe range and emit `counter-overflow`
     - _Requirements: 2.5, 2.6, 2.7_
 
-  - [ ]* 5.4 Write property test for rejected writes
+  - [x]* 5.4 Write property test for rejected writes
     - **Property 3: Rejected writes have no effect**
     - **Validates: Requirements 2.1, 2.2, 2.3, 3.13**
     - `src/doc-engine.props.test.ts`, fixed seed
