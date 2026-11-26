@@ -115,12 +115,12 @@ describe('MemoryLocalStore', () => {
     expect(await store.load('empty')).toEqual({ updates: [], pendingRows: [] });
   });
 
-  it('creates the Device_Id once and reuses it', async () => {
-    let n = 0;
-    const store = new MemoryLocalStore({ uuid: () => `id-${++n}` });
+  it('stores the first chosen Device_Id and keeps it over a different one', async () => {
+    const store = new MemoryLocalStore();
     expect(store.storedDeviceId()).toBeNull();
-    expect(await store.getOrCreateDeviceId()).toBe('id-1');
-    expect(await store.getOrCreateDeviceId()).toBe('id-1');
+    expect(await store.getOrCreateDeviceId('id-1')).toBe('id-1');
+    expect(await store.getOrCreateDeviceId('id-1')).toBe('id-1');
+    expect(await store.getOrCreateDeviceId('id-2')).toBe('id-1');
     expect(store.storedDeviceId()).toBe('id-1');
   });
 
@@ -147,9 +147,8 @@ describe('MemoryLocalStore', () => {
     expect(store.stored(ROOM).updates).toEqual([Uint8Array.of(3)]);
   });
 
-  it('unavailable rejects every method but getOrCreateDeviceId, which gives a session-only id', async () => {
-    let n = 0;
-    const store = new MemoryLocalStore({ uuid: () => `id-${++n}` });
+  it('unavailable rejects every method but getOrCreateDeviceId, which returns the chosen id unstored', async () => {
+    const store = new MemoryLocalStore();
     store.failNextSaves(1);
     store.unavailable = true;
     const calls = [
@@ -162,13 +161,13 @@ describe('MemoryLocalStore', () => {
     ];
     for (const c of calls) expect((await rejection(c())).kind).toBe('unavailable');
 
-    expect(await store.getOrCreateDeviceId()).toBe('id-1');
-    expect(await store.getOrCreateDeviceId()).toBe('id-1');
+    expect(await store.getOrCreateDeviceId('id-1')).toBe('id-1');
+    expect(await store.getOrCreateDeviceId('id-1')).toBe('id-1');
     expect(store.storedDeviceId()).toBeNull();
 
-    // Back online: a stored id is created, and the unconsumed failNextSaves count still applies.
+    // Back online: the chosen id is stored, and the unconsumed failNextSaves count still applies.
     store.unavailable = false;
-    expect(await store.getOrCreateDeviceId()).toBe('id-2');
+    expect(await store.getOrCreateDeviceId('id-2')).toBe('id-2');
     expect(store.storedDeviceId()).toBe('id-2');
     expect((await rejection(store.saveUpdate(ROOM, Uint8Array.of(1)))).kind).toBe('save');
   });

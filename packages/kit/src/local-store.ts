@@ -71,11 +71,15 @@ export interface LocalStore {
    */
   storeFullState(roomId: string, state: Uint8Array): Promise<void>;
   /**
-   * The device's Device_Id: the stored one, or a new `crypto.randomUUID()`
-   * that is stored and reused by every later call (Req 4.11). When storage is
-   * unavailable it resolves with an id kept in memory for this session only.
+   * Reconciles the stored Device_Id with `chosenId`, the id `openDoc` already
+   * chose synchronously (design open sequence, step 2; Req 4.11). Never
+   * generates an id and never rejects:
+   * - nothing stored: stores `chosenId` and resolves with it;
+   * - `chosenId` stored: changes nothing and resolves with it;
+   * - a different id stored: keeps it (no overwrite) and resolves with it;
+   * - storage unavailable: stores nothing and resolves with `chosenId`.
    */
-  getOrCreateDeviceId(): Promise<string>;
+  getOrCreateDeviceId(chosenId: string): Promise<string>;
   /** Resolves once every write started so far has settled (Req 4.12). */
   flush(): Promise<void>;
   /** Flushes, then releases the store's resources. */

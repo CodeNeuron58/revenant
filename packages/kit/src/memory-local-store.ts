@@ -9,19 +9,13 @@
 //   rejected save stores nothing.
 // - `unavailable = true`: every method except `getOrCreateDeviceId` rejects
 //   with kind `unavailable`, and consumes no `failNextSaves` count.
-//   `getOrCreateDeviceId` then resolves with a session-only id: made once per
-//   store instance with `uuid`, kept in memory, never written to the stored
-//   Device_Id (design error table). Clearing `unavailable` brings back the
-//   stored Device_Id, or creates one if none was stored.
+//   `getOrCreateDeviceId(chosenId)` then resolves with `chosenId` and stores
+//   nothing (design error table). Clearing `unavailable` brings back the
+//   stored Device_Id, or stores the next chosen id if none was stored.
 
 import type { LoadedRoom, LocalStore } from './local-store';
 import { LocalStoreError } from './local-store';
 import type { UnsentRow } from './unsent-tracker';
-
-export interface MemoryLocalStoreOptions {
-  /** Device_Id generator. Default `crypto.randomUUID`. */
-  readonly uuid?: () => string;
-}
 
 interface RoomData {
   updates: Uint8Array[];
@@ -38,15 +32,9 @@ export class MemoryLocalStore implements LocalStore {
   /** Every method except `getOrCreateDeviceId` rejects with kind `unavailable` while true. */
   unavailable = false;
 
-  private readonly uuid: () => string;
   private readonly rooms = new Map<string, RoomData>();
   private deviceId: string | null = null;
-  private sessionDeviceId: string | null = null;
   private savesToFail = 0;
-
-  constructor(options: MemoryLocalStoreOptions = {}) {
-    this.uuid = options.uuid ?? (() => crypto.randomUUID());
-  }
 
   /** Makes the next `n` saves (any of the three save methods) reject with kind `save`. */
   failNextSaves(n: number): void {
@@ -89,12 +77,9 @@ export class MemoryLocalStore implements LocalStore {
     this.room(roomId).updates = [state.slice()];
   }
 
-  async getOrCreateDeviceId(): Promise<string> {
-    if (this.unavailable) {
-      this.sessionDeviceId ??= this.uuid();
-      return this.sessionDeviceId;
-    }
-    this.deviceId ??= this.uuid();
+  async getOrCreateDeviceId(chosenId: string): Promise<string> {
+    if (this.unavailable) return chosenId;
+    this.deviceId ??= chosenId;
     return this.deviceId;
   }
 

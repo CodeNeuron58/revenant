@@ -32,12 +32,13 @@ const ROOM_INDEX = 'roomId';
 
 export interface KitMetaDb {
   /**
-   * The stored Device_Id, or a new `crypto.randomUUID()` stored in the same
-   * readwrite transaction that found none. IndexedDB runs overlapping readwrite
+   * The stored Device_Id, or `chosenId` stored in the same readwrite
+   * transaction that found none. A stored id is never overwritten, even when
+   * it differs from `chosenId`. IndexedDB runs overlapping readwrite
    * transactions on one store one after another, so two tabs racing on a fresh
    * device both end with the id the first transaction stored.
    */
-  getOrCreateDeviceId(): Promise<string>;
+  getOrCreateDeviceId(chosenId: string): Promise<string>;
   /** The room's pending rows, clientId ascending. Rejects with 'load' or 'unavailable'. */
   readPendingRows(roomId: string): Promise<UnsentRow[]>;
   /**
@@ -111,8 +112,12 @@ class IdbKitMetaDb implements KitMetaDb {
     db.onversionchange = () => this.close();
   }
 
-  getOrCreateDeviceId(): Promise<string> {
+  getOrCreateDeviceId(chosenId: string): Promise<string> {
     return new Promise<string>((resolve, reject) => {
+      if (typeof chosenId !== 'string' || chosenId.length === 0) {
+        reject(new LocalStoreError('save', 'getOrCreateDeviceId: chosenId must be a non-empty string'));
+        return;
+      }
       const tx = this.begin(DEVICE_STORE, 'readwrite', reject);
       if (tx === null) return;
       let phase: Phase = 'load';
@@ -130,7 +135,7 @@ class IdbKitMetaDb implements KitMetaDb {
           return;
         }
         phase = 'save';
-        deviceId = crypto.randomUUID();
+        deviceId = chosenId;
         store.put(deviceId, DEVICE_KEY);
       };
     });

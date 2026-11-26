@@ -79,8 +79,6 @@ export interface IndexeddbLocalStoreOptions {
   readonly rowDebounceMs?: number;
   /** Default: the global timers, looked up on each call. */
   readonly timers?: IndexeddbLocalStoreTimers;
-  /** Session-only Device_Id generator. Default `crypto.randomUUID`. */
-  readonly uuid?: () => string;
 }
 
 /** Called when a room's saved state arrives after its `load` already timed out. */
@@ -146,7 +144,6 @@ export class IndexeddbLocalStore implements LocalStore {
   private readonly loadTimeoutMs: number;
   private readonly rowDebounceMs: number;
   private readonly timers: IndexeddbLocalStoreTimers;
-  private readonly uuid: () => string;
 
   private readonly rooms = new Map<string, Room>();
   private readonly pendingRows = new Map<string, PendingRowWrite>();
@@ -155,7 +152,6 @@ export class IndexeddbLocalStore implements LocalStore {
   private readonly lateLoadListeners = new Set<LateLoadListener>();
   private metaDb: Promise<KitMetaDb> | null = null;
   private deviceId: string | null = null;
-  private sessionDeviceId: string | null = null;
   private closed = false;
 
   constructor(options: IndexeddbLocalStoreOptions = {}) {
@@ -168,7 +164,6 @@ export class IndexeddbLocalStore implements LocalStore {
     this.loadTimeoutMs = options.loadTimeoutMs ?? LOAD_TIMEOUT_MS;
     this.rowDebounceMs = options.rowDebounceMs ?? ROW_DEBOUNCE_MS;
     this.timers = options.timers ?? defaultTimers;
-    this.uuid = options.uuid ?? (() => crypto.randomUUID());
   }
 
   /**
@@ -250,19 +245,18 @@ export class IndexeddbLocalStore implements LocalStore {
     await this.persistRoom(roomId, room);
   }
 
-  async getOrCreateDeviceId(): Promise<string> {
+  async getOrCreateDeviceId(chosenId: string): Promise<string> {
     if (this.deviceId !== null) return this.deviceId;
     if (!this.closed && this.factory !== null) {
       try {
         const db = await this.meta();
-        this.deviceId = await db.getOrCreateDeviceId();
+        this.deviceId = await db.getOrCreateDeviceId(chosenId);
         return this.deviceId;
       } catch {
-        // Fall through to the session-only id (design error table).
+        // Fall through: storage unavailable, keep the chosen id (design error table).
       }
     }
-    this.sessionDeviceId ??= this.uuid();
-    return this.sessionDeviceId;
+    return chosenId;
   }
 
   async flush(): Promise<void> {

@@ -237,7 +237,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/update-channel.props.test.ts`; cover both `exportUpdates()` into an empty Replica and save-then-reload through the in-memory Local_Store, 0 to 200 operations across every policy
 
 - [ ] 10. `openDoc` and `closeDoc` without network sync
-  - [ ] 10.1 Implement `src/open-doc.ts`
+  - [x] 10.1 Implement `src/open-doc.ts`
     - `openDoc(def, { roomId, serverUrl? })` returns a `RevenantDoc` synchronously; values read as schema defaults until ready
     - Device_Id first, synchronously, before the engine (design open sequence step 2): read `localStorage` key `revenant.deviceId`; if empty, generate with `crypto.randomUUID()` and write it; if `localStorage` is missing, keep one in-memory id for the session and never throw. Then call `getOrCreateDeviceId(chosenId)`, which stores the chosen id when the meta DB is empty, does nothing when it matches, and when it differs keeps and returns the meta DB id without overwriting it; `openDoc` then copies that id into `localStorage` for the next open and leaves this session's id unchanged. Extend `getOrCreateDeviceId` in `local-store.ts`, `memory-local-store.ts`, `indexeddb-local-store.ts` and `kit-meta-db.ts` to take that id
     - Open sequence: Device_Id, Local_Store load, tracker `fromRows` reconcile, publish Unsent_Count, then resolve `ready` and fire `onReady` exactly once; on load failure signal ready with defaults, keep editing in memory, set `storageFailure`

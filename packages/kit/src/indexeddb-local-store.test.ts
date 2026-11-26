@@ -56,7 +56,7 @@ function setup(options: FakeOptions = {}) {
 
   const rows: UnsentRow[] = [{ roomId: 'camp-7', clientId: 11, clocks: [3] }];
   const meta = {
-    getOrCreateDeviceId: vi.fn(async () => 'stored-device'),
+    getOrCreateDeviceId: vi.fn(async (_chosenId: string) => 'stored-device'),
     readPendingRows: vi.fn(async () => rows),
     writePendingRows: vi.fn(async (_roomId: string, _rows: readonly UnsentRow[]) => {}),
     close: vi.fn(),
@@ -208,15 +208,15 @@ describe('IndexeddbLocalStore flush and close', () => {
 });
 
 describe('IndexeddbLocalStore Device_Id', () => {
-  it('uses the stored Device_Id when the meta DB works', async () => {
-    const { store } = setup();
-    expect(await store.getOrCreateDeviceId()).toBe('stored-device');
+  it('passes the chosen id to the meta DB and returns the stored Device_Id', async () => {
+    const { store, meta } = setup();
+    expect(await store.getOrCreateDeviceId('chosen-device')).toBe('stored-device');
+    expect(meta.getOrCreateDeviceId).toHaveBeenCalledWith('chosen-device');
   });
 
-  it('gives a stable session-only Device_Id when IndexedDB is unavailable', async () => {
-    let n = 0;
-    const store = new IndexeddbLocalStore({ indexedDB: null, uuid: () => `session-${++n}` });
-    expect(await store.getOrCreateDeviceId()).toBe('session-1');
-    expect(await store.getOrCreateDeviceId()).toBe('session-1');
+  it('returns the chosen id, without generating one, when IndexedDB is unavailable', async () => {
+    const store = new IndexeddbLocalStore({ indexedDB: null });
+    expect(await store.getOrCreateDeviceId('chosen-1')).toBe('chosen-1');
+    expect(await store.getOrCreateDeviceId('chosen-1')).toBe('chosen-1');
   });
 });
