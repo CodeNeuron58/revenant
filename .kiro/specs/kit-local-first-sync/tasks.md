@@ -266,7 +266,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/sync/backoff.ts`: `next()` returns 500 ms × 2^n capped at 30 000 ms with no attempt limit; `reset()`
     - _Requirements: 5.5_
 
-  - [ ]* 12.4 Write property test for backoff
+  - [x]* 12.4 Write property test for backoff
     - **Property 17: Backoff stays within bounds forever**
     - **Validates: Requirements 5.5**
     - `src/sync/backoff.props.test.ts`, fixed seed
