@@ -271,7 +271,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 5.5**
     - `src/sync/backoff.props.test.ts`, fixed seed
 
-  - [ ] 12.5 Implement the simulated stock server
+  - [x] 12.5 Implement the simulated stock server
     - `test/sim-server.ts`: reproduces the behaviour observed in task 2.1: step 1 on connect, step 2 reply to step 1, apply each update and broadcast it to every connection including the sender, no echo for content it already holds
     - _Requirements: 5.4, 9.1_
 
