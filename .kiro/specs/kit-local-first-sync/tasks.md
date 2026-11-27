@@ -236,7 +236,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 4.5, 8.6, 8.10**
     - `src/update-channel.props.test.ts`; cover both `exportUpdates()` into an empty Replica and save-then-reload through the in-memory Local_Store, 0 to 200 operations across every policy
 
-- [ ] 10. `openDoc` and `closeDoc` without network sync
+- [x] 10. `openDoc` and `closeDoc` without network sync
   - [x] 10.1 Implement `src/open-doc.ts`
     - `openDoc(def, { roomId, serverUrl? })` returns a `RevenantDoc` synchronously; values read as schema defaults until ready
     - Device_Id first, synchronously, before the engine (design open sequence step 2): read `localStorage` key `revenant.deviceId`; if empty, generate with `crypto.randomUUID()` and write it; if `localStorage` is missing, keep one in-memory id for the session and never throw. Then call `getOrCreateDeviceId(chosenId)`, which stores the chosen id when the meta DB is empty, does nothing when it matches, and when it differs keeps and returns the meta DB id without overwriting it; `openDoc` then copies that id into `localStorage` for the next open and leaves this session's id unchanged. Extend `getOrCreateDeviceId` in `local-store.ts`, `memory-local-store.ts`, `indexeddb-local-store.ts` and `kit-meta-db.ts` to take that id
@@ -246,7 +246,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Connection_State stays `offline` in this task; an internal option injects the Local_Store and a visibility source for tests
     - _Requirements: 4.1, 4.2, 4.3, 4.6, 4.9, 4.11, 4.12, 5.7, 5.9, 6.4, 6.10_
 
-  - [ ]* 10.2 Write `openDoc` unit tests
+  - [x]* 10.2 Write `openDoc` unit tests
     - `src/open-doc.test.ts` with the in-memory store: ready exactly once with defaults on an empty store and on a failing store; Device_Id reused across opens and rooms; restored Unsent_Count is reported before ready; flush on close and on hidden; edits work and stay synchronous with no `serverUrl`
     - _Requirements: 4.3, 4.9, 4.11, 4.12, 5.7, 6.4_
 
