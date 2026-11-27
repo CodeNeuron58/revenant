@@ -6,7 +6,14 @@ import { DocEngine } from '../doc-engine';
 import { createSyncStatusHub, type KitErrorEvent } from '../sync-status';
 import { createUnsentTracker } from '../unsent-tracker';
 import { createUpdateChannel } from '../update-channel';
-import { createSyncSession, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, raiseLastSyncAt, type SessionTimers } from './sync-session';
+import {
+  createSyncSession,
+  HANDSHAKE_TIMEOUT_MS,
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_TIMEOUT_MS,
+  raiseLastSyncAt,
+  type SessionTimers,
+} from './sync-session';
 import { decodeMessage, encodeSyncMessage, SYNC_STEP_1, SYNC_STEP_2, SYNC_UPDATE, type SyncSub } from './wire';
 
 const cleanups: (() => void)[] = [];
@@ -410,5 +417,83 @@ describe('raiseLastSyncAt', () => {
     expect(hub.get().lastSyncAt).toBe(20);
     raiseLastSyncAt(hub, 30);
     expect(hub.get().lastSyncAt).toBe(30);
+  });
+});
+
+describe('SyncSession handshake timeout', () => {
+  /** Delivers only the server's step 1 frames; its step 2 and echoes are withheld. */
+  const deliverStepOneOnly = (a: ReturnType<typeof setup>['a']): void => {
+    for (const m of a.net.conn!.take()) {
+      const msg = decodeMessage(m);
+      if (msg.type === 'sync' && msg.sub === SYNC_STEP_1) a.session.message(m);
+    }
+  };
+
+  it('a socket that has not reached online by 10 s is closed and retried at 500 ms, keeping pending changes', () => {
+    const { a, clock } = setup();
+    a.engine.fields.headcount.increment(2);
+    expect(a.tracker.unsentCount()).toBe(1);
+    a.session.start();
+    deliverStepOneOnly(a);
+    expect(a.sent.map((m) => m.sub)).toEqual([SYNC_STEP_1, SYNC_STEP_2]);
+
+    // Server messages that arrive meanwhile do not extend the deadline.
+    clock.advance(HANDSHAKE_TIMEOUT_MS - 1);
+    a.session.message(new Uint8Array([1, 0])); // an awareness frame
+    expect(a.hub.get().connection).toBe('connecting');
+    expect(a.net.closes).toBe(0);
+
+    clock.advance(1);
+    expect(a.net.closes).toBe(1);
+    expect(a.hub.get().connection).toBe('offline');
+    expect(a.tracker.unsentCount()).toBe(1);
+    // Only the backoff retry is pending, at its first delay (the backoff was not reset).
+    expect(clock.pendingDelays()).toEqual([500]);
+
+    // The retry opens a new socket with its own 10 s deadline.
+    clock.advance(500);
+    expect(a.net.connects).toBe(2);
+    a.pump();
+    expect(a.hub.get().connection).toBe('online');
+    expect(a.tracker.unsentCount()).toBe(0);
+    expect(clock.pendingDelays()).toEqual([HEARTBEAT_INTERVAL_MS]);
+  });
+
+  it('reaching online at 9 s clears the deadline: nothing closes and no retry is scheduled', () => {
+    const { a, clock } = setup();
+    a.session.start();
+    clock.advance(9_000);
+    a.pump();
+    expect(a.hub.get().connection).toBe('online');
+
+    clock.advance(2_000);
+    expect(a.hub.get().connection).toBe('online');
+    expect(a.net.closes).toBe(0);
+    expect(a.net.connects).toBe(1);
+    expect(clock.pendingDelays()).toEqual([HEARTBEAT_INTERVAL_MS - 2_000]);
+  });
+
+  it('online() and offline() before start() do not connect, close or leave a timer', () => {
+    const { a, clock } = setup();
+    a.session.online();
+    a.session.offline();
+    a.session.online();
+    expect(a.net.connects).toBe(0);
+    expect(a.net.closes).toBe(0);
+    expect(clock.pendingDelays()).toEqual([]);
+    expect(a.hub.get().connection).toBe('offline');
+    clock.advance(60_000);
+    expect(a.net.connects).toBe(0);
+
+    // start() still works, and afterwards both inputs behave as before.
+    a.session.start();
+    expect(a.net.connects).toBe(1);
+    a.pump();
+    expect(a.hub.get().connection).toBe('online');
+    a.session.offline();
+    expect(a.hub.get().connection).toBe('offline');
+    expect(a.net.closes).toBe(1);
+    a.session.online();
+    expect(a.net.connects).toBe(2);
   });
 });

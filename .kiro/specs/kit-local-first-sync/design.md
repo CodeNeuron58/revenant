@@ -384,7 +384,10 @@ Rules:
   - Local and channel updates (`onLocalUpdate`) are sent as sync `update` messages while the socket is open. The session never sends updates whose origin is `SERVER` (Req 5.3). Updates made before `open` are not queued: step 2 covers them.
   - Undecodable or unappliable server messages are discarded, Field values stay unchanged, and `KitErrorEvent { kind: 'rejected-remote-update' }` is emitted (Req 5.10).
   - Heartbeat: while `online`, send step 1 every 25 s. If no message arrives within 10 s of a heartbeat, close and reconnect.
-- `ws-transport.ts`: wraps `new WebSocket(`${serverUrl}/${encodeURIComponent(roomId)}`)` with `binaryType = 'arraybuffer'`. It opens exactly one socket per open RevenantDoc (Req 5.1). It owns the `Backoff` (`backoff.ts`: `next()`, `reset()`, delays 500 ms × 2^n capped at 30 000 ms) and listens to `window` `online` / `offline` events.
+  - Handshake timeout: a socket that has not reached `online` within 10 s of opening (`HANDSHAKE_TIMEOUT_MS`) is closed and retried through the backoff, the same path as the heartbeat timeout. The deadline is armed once per open socket; other messages do not extend it, and the backoff is not reset.
+  - The session owns the `Backoff` and the reconnect timer. The transport only forwards socket events (`open`, `message`, `close`) and browser `online` / `offline` events to the session, and opens or closes sockets when the session asks. Browser `online` / `offline` events do nothing before the session's `start()`.
+  - A retry fired by the backoff timer leaves the status `offline` until its socket opens, so failing retries do not flicker the Spirit Meter. A browser `online` event cancels the pending wait and connects at once, but does not reset the delay; only a finished handshake resets it.
+- `ws-transport.ts`: wraps `new WebSocket(`${serverUrl}/${encodeURIComponent(roomId)}`)` with `binaryType = 'arraybuffer'`. It opens exactly one socket per open RevenantDoc (Req 5.1). It forwards socket events and `window` `online` / `offline` events to the session; the session owns the `Backoff` (`backoff.ts`: `next()`, `reset()`, delays 500 ms × 2^n capped at 30 000 ms).
 - With no `serverUrl`, no session is created, the state stays `offline`, and all edits work (Req 5.7).
 
 ### SyncStatusHub (`src/sync-status.ts`)

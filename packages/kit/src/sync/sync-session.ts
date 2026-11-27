@@ -18,6 +18,15 @@
 // server's step 2 applied). Either may come first; whichever completes the
 // pair sets `online`, raises `lastSyncAt`, resets the backoff and starts the
 // heartbeat. Reaching `online` never touches the Unsent_Count (Req 6.6).
+// Handshake timeout: `open()` arms one deadline of HANDSHAKE_TIMEOUT_MS per
+// open socket. Other messages do not extend it. If the session is still not
+// `online` when it fires, the socket is closed and retried through the
+// backoff, the same path as the heartbeat reply timeout; the backoff is not
+// reset. Reaching `online`, a close and `dispose` clear it.
+//
+// Before `start()`, the browser `online` / `offline` inputs do nothing: they
+// neither connect, close nor schedule a retry. After `start()` they keep
+// working across later disconnects.
 //
 // Confirmation follows `SERVER_CONTRACT` (step 1 on connect, echo to sender):
 // the server's step 1 goes to `tracker.onServerStepOne`, every applied step 2
@@ -44,6 +53,8 @@ import { decodeMessage, encodeSyncMessage, SYNC_STEP_1, SYNC_STEP_2, SYNC_UPDATE
 
 export const HEARTBEAT_INTERVAL_MS = 25_000;
 export const HEARTBEAT_TIMEOUT_MS = 10_000;
+/** A socket that has not reached `online` this long after it opened is closed and retried. */
+export const HANDSHAKE_TIMEOUT_MS = 10_000;
 
 export interface SessionTimers {
   setTimeout(cb: () => void, ms: number): unknown;
@@ -89,9 +100,9 @@ export interface SyncSession {
   message(bytes: Uint8Array | ArrayBuffer): void;
   /** The socket closed or the attempt failed. */
   close(): void;
-  /** Browser `online` event (Req 5.6). */
+  /** Browser `online` event (Req 5.6). Does nothing before `start()`. */
   online(): void;
-  /** Browser `offline` event (Req 5.5). */
+  /** Browser `offline` event (Req 5.5). Does nothing before `start()`. */
   offline(): void;
   /** Stops every timer and listener and closes any connection. Later inputs are ignored. */
   dispose(): void;
@@ -128,6 +139,8 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   const backoff = deps.backoff ?? createBackoff();
 
   let disposed = false;
+  /** Set by `start()`. Until then the browser online/offline inputs are ignored. */
+  let started = false;
   let isOpen = false;
   let attempting = false;
   let sentStepTwo = false;
@@ -135,6 +148,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   let reconnectTimer: unknown = null;
   let heartbeatTimer: unknown = null;
   let replyTimer: unknown = null;
+  let handshakeTimer: unknown = null;
 
   const setConnection = (connection: 'offline' | 'connecting' | 'online'): void => hub.update({ connection });
 
@@ -175,6 +189,22 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     }, HEARTBEAT_INTERVAL_MS);
   };
 
+  const stopHandshakeTimer = (): void => {
+    handshakeTimer = clear(handshakeTimer);
+  };
+
+  /** One deadline per open socket; other messages do not extend it. */
+  const armHandshakeTimer = (): void => {
+    stopHandshakeTimer();
+    handshakeTimer = timers.setTimeout(() => {
+      handshakeTimer = null;
+      if (disposed || !isOpen || hub.get().connection === 'online') return;
+      // Same path as the heartbeat reply timeout: close, keep pending, retry.
+      io.close();
+      closed();
+    }, HANDSHAKE_TIMEOUT_MS);
+  };
+
   const connectNow = (): void => {
     reconnectTimer = clear(reconnectTimer);
     attempting = true;
@@ -200,12 +230,14 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     sentStepTwo = false;
     gotStepTwo = false;
     stopHeartbeat();
+    stopHandshakeTimer();
     setConnection('offline');
     scheduleReconnect();
   };
 
   const maybeOnline = (): void => {
     if (!sentStepTwo || !gotStepTwo || hub.get().connection === 'online') return;
+    stopHandshakeTimer();
     setConnection('online');
     raiseLastSyncAt(hub, now());
     backoff.reset();
@@ -247,6 +279,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   return {
     start() {
       if (disposed || isOpen || attempting) return;
+      started = true;
       setConnection('connecting');
       connectNow();
     },
@@ -259,6 +292,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       sentStepTwo = false;
       gotStepTwo = false;
       setConnection('connecting');
+      armHandshakeTimer();
       io.send(encodeSyncMessage(SYNC_STEP_1, channel.stateSummary()));
     },
 
@@ -289,7 +323,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     },
 
     online() {
-      if (disposed) return;
+      if (disposed || !started) return;
       reconnectTimer = clear(reconnectTimer);
       if (isOpen || attempting) return;
       setConnection('connecting');
@@ -297,7 +331,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     },
 
     offline() {
-      if (disposed) return;
+      if (disposed || !started) return;
       if (isOpen || attempting) io.close();
       // Retries keep running; they fail fast until the network returns.
       closed();
@@ -309,6 +343,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       offLocal();
       reconnectTimer = clear(reconnectTimer);
       stopHeartbeat();
+      stopHandshakeTimer();
       if (isOpen || attempting) io.close();
       if (isOpen) tracker.onDisconnect();
       isOpen = false;
