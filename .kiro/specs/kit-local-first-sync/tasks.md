@@ -262,7 +262,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/sync/wire.props.test.ts`, fixed seed: `decode(encode(m))` equals `m`; decoding the frames in `test/fixtures/server-frames.json` gives the expected types; truncated bytes decode as `invalid`
     - _Requirements: 5.10, 5.11_
 
-  - [ ] 12.3 Implement reconnect backoff
+  - [x] 12.3 Implement reconnect backoff
     - `src/sync/backoff.ts`: `next()` returns 500 ms × 2^n capped at 30 000 ms with no attempt limit; `reset()`
     - _Requirements: 5.5_
 
