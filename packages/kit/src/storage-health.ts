@@ -45,6 +45,13 @@ export interface StorageHealthOptions {
   readonly hub: Pick<SyncStatusHub, 'update'>;
   readonly engine: Pick<DocEngine, 'ydoc'>;
   readonly tracker: Pick<UnsentTracker, 'toRows'>;
+  /**
+   * Whether a retry may write the tracker's rows. Default: always. `openDoc`
+   * returns false until the stored rows have been read (`fromRows`), because a
+   * row write replaces the room's stored rows and would drop rows not yet read.
+   * A retry that skips the rows still writes the full state.
+   */
+  readonly rowsReady?: () => boolean;
   /** Default: the global timers, looked up at call time (so fake timers work). */
   readonly timers?: StorageHealthTimers;
 }
@@ -69,6 +76,7 @@ function messageOf(err: unknown): string {
 
 export function createStorageHealth(options: StorageHealthOptions): StorageHealth {
   const { roomId, store, hub, engine, tracker } = options;
+  const rowsReady = options.rowsReady ?? (() => true);
   const timers = options.timers ?? defaultTimers;
   const doc = engine.ydoc;
 
@@ -102,7 +110,7 @@ export function createStorageHealth(options: StorageHealthOptions): StorageHealt
 
   const writeAll = async (): Promise<void> => {
     await store.storeFullState(roomId, Y.encodeStateAsUpdate(doc));
-    await store.writePendingRows(roomId, tracker.toRows(roomId));
+    if (rowsReady()) await store.writePendingRows(roomId, tracker.toRows(roomId));
   };
 
   const settle = (err: unknown, ok: boolean): void => {

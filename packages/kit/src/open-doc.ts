@@ -31,10 +31,13 @@
 //   storage health does not treat it as a Local_Change. Edits made before
 //   `ready` are LOCAL: counted, saved, and merged with the loaded data.
 // - Pending rows (`tracker.toRows`) are written on every tracker change, but
-//   only once the load has settled. A row write replaces the room's stored
-//   rows, so writing earlier could delete rows the load has not read yet.
-//   Changes before that point mark the rows dirty; they are written once
-//   right after the reconcile.
+//   only after `fromRows` has run on the stored rows, from the load or from a
+//   late load. A row write replaces the room's stored rows, so writing before
+//   then would delete rows not yet read, and their changes would drop out of
+//   the Unsent_Count. Until then, changes are counted in memory and mark the
+//   rows dirty; they are written once right after the reconcile. If the load
+//   fails and no late load comes, the rows are never written this session,
+//   and storage-health retries skip them too (`rowsReady`).
 // - Every rejected save, row write or flush goes to `storageHealth`.
 //
 // Client ids: the engine gets no `clientId`, so every open uses a new random
@@ -246,12 +249,13 @@ export function openDocInternal<S extends SchemaInput>(
   const tracker = createUnsentTracker(engine, internals.now === undefined ? {} : { now: internals.now });
   const health = createStorageHealth(
     internals.timers === undefined
-      ? { roomId, store, hub, engine, tracker }
-      : { roomId, store, hub, engine, tracker, timers: internals.timers },
+      ? { roomId, store, hub, engine, tracker, rowsReady: () => rowsReconciled }
+      : { roomId, store, hub, engine, tracker, rowsReady: () => rowsReconciled, timers: internals.timers },
   );
 
   let closed = false;
-  let loadSettled = false;
+  /** True once `fromRows` has run on stored rows (load or late load). Row writes wait for it. */
+  let rowsReconciled = false;
   let rowsDirty = false;
 
   /** Starts a store call; a synchronous throw or a rejection goes to storage health. */
@@ -272,9 +276,16 @@ export function openDocInternal<S extends SchemaInput>(
   const offTracker = tracker.onChange(() => {
     publishCount();
     if (closed) return;
-    if (loadSettled) writeRows();
+    if (rowsReconciled) writeRows();
     else rowsDirty = true;
   });
+
+  /** Writes the rows held back before the reconcile, once. */
+  const writeDirtyRows = (): void => {
+    if (closed || !rowsReconciled || !rowsDirty) return;
+    rowsDirty = false;
+    writeRows();
+  };
 
   // Per-update save path, in update order (task 9.1 decision).
   const onUpdate = (update: Uint8Array, origin: unknown): void => {
@@ -298,6 +309,7 @@ export function openDocInternal<S extends SchemaInput>(
       }, STORE);
     }
     tracker.fromRows(room.pendingRows, Y.encodeStateVector(ydoc));
+    rowsReconciled = true;
     return bad;
   };
 
@@ -315,6 +327,7 @@ export function openDocInternal<S extends SchemaInput>(
           const bad = applyLoaded(room);
           if (bad !== null) reportBadData(bad);
           else if (hub.get().storageFailure?.kind === 'load') hub.update({ storageFailure: null });
+          writeDirtyRows();
         })
       : () => {};
 
@@ -371,11 +384,7 @@ export function openDocInternal<S extends SchemaInput>(
     } catch (err) {
       if (!closed) hub.update({ storageFailure: loadFailure(err) });
     }
-    loadSettled = true;
-    if (!closed && rowsDirty) {
-      rowsDirty = false;
-      writeRows();
-    }
+    writeDirtyRows();
     publishCount();
     fireReady();
   })();

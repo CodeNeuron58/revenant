@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { goodSchema } from '../test/fixtures/good-schema.doc';
 import { MemoryLocalStore } from './memory-local-store';
+import type { LateLoadListener } from './indexeddb-local-store';
 import { closeDoc, DEVICE_ID_KEY, docInternals, openDocInternal, type DeviceIdStorage } from './open-doc';
 
 const ROOM = 'camp-7';
@@ -121,5 +122,102 @@ describe('openDoc', () => {
     expect(closeDoc(doc)).toBe(closing);
     await closing;
     expect(flush).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Row writes replace the room's stored rows, so they wait until `fromRows`
+// has run on the stored rows (load or late load). Otherwise a failed load
+// followed by a row write would drop the earlier session's unsent changes.
+class LateLoadStore extends MemoryLocalStore {
+  listener: LateLoadListener | undefined;
+  onLateLoad(listener: LateLoadListener): () => void {
+    this.listener = listener;
+    return () => {
+      this.listener = undefined;
+    };
+  }
+}
+
+async function earlierSession(store: MemoryLocalStore): Promise<number> {
+  const first = open(store, fakeStorage({ [DEVICE_ID_KEY]: 'device-a' }));
+  await first.ready;
+  first.fields.title.set('Session 1');
+  first.fields.title.set('Session 1b');
+  const count = first.syncStatus().unsentCount;
+  await closeDoc(first);
+  return count;
+}
+
+const clocksIn = (rows: readonly { readonly clocks: readonly number[] }[]): number =>
+  rows.reduce((n, r) => n + r.clocks.length, 0);
+
+describe('openDoc pending rows before the stored rows are read', () => {
+  it('keeps the stored rows when the load fails, through later edits and a save retry', async () => {
+    const store = new MemoryLocalStore();
+    expect(await earlierSession(store)).toBe(2);
+    const earlierRows = store.stored(ROOM).pendingRows;
+    expect(clocksIn(earlierRows)).toBe(2);
+
+    vi.useFakeTimers();
+    try {
+      store.failLoad = true;
+      const rowWrites = vi.spyOn(store, 'writePendingRows');
+      const fullWrites = vi.spyOn(store, 'storeFullState');
+      const second = open(store, fakeStorage({ [DEVICE_ID_KEY]: 'device-a' }));
+      store.failNextSaves(1);
+      second.fields.title.set('Session 2');
+      await second.ready;
+
+      // The new edit is counted in memory; nothing replaced the stored rows.
+      expect(second.syncStatus().unsentCount).toBe(1);
+      expect(rowWrites).not.toHaveBeenCalled();
+      expect(store.stored(ROOM).pendingRows).toEqual(earlierRows);
+
+      // The save retry at 5 s writes the full state but skips the rows.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fullWrites).toHaveBeenCalledTimes(1);
+      expect(rowWrites).not.toHaveBeenCalled();
+      expect(second.syncStatus().storageFailure?.kind).not.toBe('save');
+
+      second.fields.title.set('Session 2b');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(second.syncStatus().unsentCount).toBe(2);
+      expect(rowWrites).not.toHaveBeenCalled();
+      expect(store.stored(ROOM).pendingRows).toEqual(earlierRows);
+
+      await closeDoc(second);
+      expect(rowWrites).not.toHaveBeenCalled();
+      expect(store.stored(ROOM).pendingRows).toEqual(earlierRows);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('writes the rows once a late load has run fromRows, keeping the earlier and the new changes', async () => {
+    const store = new LateLoadStore();
+    await earlierSession(store);
+    const saved = store.stored(ROOM);
+
+    store.failLoad = true;
+    const rowWrites = vi.spyOn(store, 'writePendingRows');
+    const second = open(store, fakeStorage({ [DEVICE_ID_KEY]: 'device-a' }));
+    second.fields.title.set('Session 2');
+    await second.ready;
+    expect(rowWrites).not.toHaveBeenCalled();
+    expect(second.syncStatus().unsentCount).toBe(1);
+
+    // The saved data arrives late: it is reconciled, then the rows are written once.
+    store.listener?.(ROOM, saved);
+    expect(second.syncStatus().unsentCount).toBe(3);
+    expect(rowWrites).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(clocksIn(store.stored(ROOM).pendingRows)).toBe(3);
+    expect(store.stored(ROOM).pendingRows).toEqual(expect.arrayContaining([...saved.pendingRows]));
+
+    // From now on every tracker change writes the rows.
+    second.fields.title.set('Session 2b');
+    expect(rowWrites).toHaveBeenCalledTimes(2);
+    await closeDoc(second);
+    expect(clocksIn(store.stored(ROOM).pendingRows)).toBe(4);
   });
 });
