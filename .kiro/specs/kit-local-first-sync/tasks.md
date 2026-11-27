@@ -254,7 +254,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 12. Hand-written sync client
-  - [ ] 12.1 Implement the wire codec
+  - [x] 12.1 Implement the wire codec
     - `src/sync/wire.ts`: lib0-compatible `varUint` and `varUint8Array`; `encodeSyncMessage(sub, payload)` and `decodeMessage(bytes)` returning `sync`, `other` (awareness) or `invalid`
     - _Requirements: 5.11_
 
