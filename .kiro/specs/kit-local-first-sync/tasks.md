@@ -258,7 +258,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/sync/wire.ts`: lib0-compatible `varUint` and `varUint8Array`; `encodeSyncMessage(sub, payload)` and `decodeMessage(bytes)` returning `sync`, `other` (awareness) or `invalid`
     - _Requirements: 5.11_
 
-  - [ ]* 12.2 Write codec property test
+  - [x]* 12.2 Write codec property test
     - `src/sync/wire.props.test.ts`, fixed seed: `decode(encode(m))` equals `m`; decoding the frames in `test/fixtures/server-frames.json` gives the expected types; truncated bytes decode as `invalid`
     - _Requirements: 5.10, 5.11_
 
