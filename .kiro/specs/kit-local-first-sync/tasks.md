@@ -275,7 +275,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `test/sim-server.ts`: reproduces the behaviour observed in task 2.1: step 1 on connect, step 2 reply to step 1, apply each update and broadcast it to every connection including the sender, no echo for content it already holds
     - _Requirements: 5.4, 9.1_
 
-  - [ ] 12.6 Implement the sync session state machine
+  - [x] 12.6 Implement the sync session state machine
     - `src/sync/sync-session.ts`: transport-independent; inputs `open`, `message`, `close`, browser `online`/`offline`, timer ticks; outputs `send` and state changes
     - On open: `connecting`, send step 1. On server step 1: `tracker.onServerStepOne`, send step 2 from `exportUpdates(sv)`. On server step 2: `applyRemote`, `tracker.onServerUpdate`, then `online`, `lastSyncAt`, backoff reset. On server update: `applyRemote`, `tracker.onServerUpdate`
     - Send `LOCAL` and `CHANNEL` updates as sync `update` while open; never send `SERVER`-origin content; do not queue updates before open
