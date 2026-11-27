@@ -250,7 +250,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/open-doc.test.ts` with the in-memory store: ready exactly once with defaults on an empty store and on a failing store; Device_Id reused across opens and rooms; restored Unsent_Count is reported before ready; flush on close and on hidden; edits work and stay synchronous with no `serverUrl`
     - _Requirements: 4.3, 4.9, 4.11, 4.12, 5.7, 6.4_
 
-- [ ] 11. Checkpoint - Ensure all tests pass
+- [x] 11. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 12. Hand-written sync client
