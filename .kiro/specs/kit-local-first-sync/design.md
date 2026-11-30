@@ -690,8 +690,9 @@ Each correctness property is implemented by a single property-based test.
 | `src/define-doc.props.test.ts` | 1, 2 |
 | `src/doc-engine.props.test.ts` | 3, 4, 5, 15 |
 | `src/policies.props.test.ts` | 6 (direct delivery permutations), 7, 8, 9, 10, 11, 12, 13 |
-| `src/update-channel.props.test.ts` | 14, 18, 23, 24 |
+| `src/update-channel.props.test.ts` | 14, 23, 24 |
 | `src/sync/sync-session.props.test.ts` | 16 |
+| `src/sync/invalid-inbound.props.test.ts` | 18 |
 | `src/sync/backoff.props.test.ts` | 17 |
 | `src/sync/wire.props.test.ts` | Codec round trip `decode(encode(m)) == m` and agreement with lib0 framing fixtures captured from the stock server (supports 16, 18) |
 | `src/unsent-tracker.props.test.ts` | 19, 20 |

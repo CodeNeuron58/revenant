@@ -291,7 +291,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
   - [x]* 12.8 Write property test for invalid inbound bytes
     - **Property 18: Invalid inbound bytes change nothing**
     - **Validates: Requirements 5.10, 8.7, 8.9**
-    - `src/update-channel.props.test.ts`; cover `applyUpdate`, `exportUpdates` and session-received sync messages
+    - `src/sync/invalid-inbound.props.test.ts`; cover `applyUpdate`, `exportUpdates` and session-received sync messages
 
   - [ ]* 12.9 Write property test for synchronous apply before send
     - **Property 15: Local changes apply and notify synchronously before any send**
