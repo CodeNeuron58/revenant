@@ -5,6 +5,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { allPolicies } from '../test/fixtures/all-policies.doc';
+import { createSimServer, type SimConnection } from '../test/sim-server';
 import { defineDoc, f, type DocDefinition, type FieldSpec, type SchemaInput } from './define-doc';
 import { DocEngine } from './doc-engine';
 import { CounterRangeError, PolicyOperationError, UnknownFieldError } from './errors';
@@ -21,7 +22,10 @@ import {
   textPolicy,
   type ReadResult,
 } from './policies';
-import type { KitErrorEvent } from './sync-status';
+import { createSyncSession, type SessionTimers } from './sync/sync-session';
+import { decodeMessage, SYNC_STEP_1, SYNC_UPDATE } from './sync/wire';
+import { createSyncStatusHub, type KitErrorEvent } from './sync-status';
+import { createUnsentTracker } from './unsent-tracker';
 import { createUpdateChannel } from './update-channel';
 
 // ---------------------------------------------------------------------------
@@ -1738,6 +1742,284 @@ describe('Property 5: Foreign and malformed remote data is hidden', () => {
       'fallback:last-valid': 38, // 76
       'fallback:default': 23, // 47
       'relayed:record-key': 39, // 78
+    };
+    for (const [label, floor] of Object.entries(floors)) {
+      expect(runs.get(label) ?? 0, label).toBeGreaterThanOrEqual(floor);
+    }
+  }, 240_000);
+});
+
+// ---------------------------------------------------------------------------
+// Property 15 helpers: an engine with a SyncSession on a recording transport
+// ---------------------------------------------------------------------------
+
+/** Deterministic timers (from `sync/sync-session.test.ts`, without `advance`: no time passes here). */
+function fakeClock(start = 1_000_000) {
+  let seq = 0;
+  const tasks = new Map<number, () => void>();
+  const timers: SessionTimers = {
+    setTimeout(cb) {
+      seq += 1;
+      tasks.set(seq, cb);
+      return seq;
+    },
+    clearTimeout(h) {
+      tasks.delete(h as number);
+    },
+  };
+  return { timers, now: () => start, pendingCount: () => tasks.size };
+}
+
+/** One entry of the shared, ordered log: transport calls, subscriber calls and op returns. */
+type LogEvent =
+  | { readonly kind: 'send'; readonly bytes: Uint8Array }
+  | { readonly kind: 'connect' }
+  | { readonly kind: 'close' }
+  | { readonly kind: 'notify'; readonly sub: number; readonly values: unknown }
+  | { readonly kind: 'return' };
+
+const CONNECTION_CASES = ['offline-unstarted', 'offline-backoff', 'connecting', 'online'] as const;
+type ConnectionCase = (typeof CONNECTION_CASES)[number];
+
+/**
+ * An all-policies engine with its channel, tracker, hub and a SyncSession
+ * whose `io` logs every call and forwards to a SimServer, driven into `c`.
+ * `stepOneOnly` (connecting): deliver the server's step 1 and nothing else.
+ */
+function sessionReplica(c: ConnectionCase, stepOneOnly: boolean, pre: readonly Edit[]) {
+  const clock = fakeClock();
+  const server = createSimServer();
+  let ids = 0;
+  const engine = new DocEngine(allPolicies, {
+    deviceId: 'device-a',
+    clientId: 1,
+    now: clock.now,
+    uuid: () => `uuid-${++ids}`,
+  });
+  for (const e of pre) applyEdit(engine, e);
+  const binding = createUpdateChannel(engine);
+  const tracker = createUnsentTracker(engine, { now: clock.now });
+  const hub = createSyncStatusHub();
+  const errors: KitErrorEvent[] = [];
+  const log: LogEvent[] = [];
+  let conn: SimConnection | null = null;
+  const session = createSyncSession({
+    channel: binding.channel,
+    applyRemote: binding.applyRemote,
+    tracker,
+    hub,
+    emitError: (e) => errors.push(e),
+    timers: clock.timers,
+    now: clock.now,
+    io: {
+      send(bytes) {
+        log.push({ kind: 'send', bytes });
+        conn?.receive(bytes);
+      },
+      connect() {
+        log.push({ kind: 'connect' });
+        conn = server.connect();
+        session.open();
+      },
+      close() {
+        log.push({ kind: 'close' });
+        conn?.close();
+        conn = null;
+      },
+    },
+  });
+  const deliver = (onlyStepOne: boolean): void => {
+    while (conn !== null && conn.pendingCount() > 0) {
+      for (const m of conn.take()) {
+        const msg = decodeMessage(m);
+        if (onlyStepOne && !(msg.type === 'sync' && msg.sub === SYNC_STEP_1)) continue;
+        session.message(m);
+      }
+    }
+  };
+
+  switch (c) {
+    case 'offline-unstarted':
+      break;
+    case 'offline-backoff':
+      session.start();
+      deliver(false);
+      expect(hub.get().connection).toBe('online');
+      // The transport saw the socket drop: offline, with a reconnect scheduled.
+      conn!.close();
+      conn = null;
+      session.close();
+      expect(clock.pendingCount()).toBeGreaterThan(0);
+      break;
+    case 'connecting':
+      session.start();
+      if (stepOneOnly) deliver(true);
+      break;
+    case 'online':
+      session.start();
+      deliver(false);
+      break;
+  }
+  const expected = c === 'connecting' ? 'connecting' : c === 'online' ? 'online' : 'offline';
+  expect(hub.get().connection).toBe(expected);
+  const socketOpen = c === 'connecting' || c === 'online';
+  expect(conn !== null).toBe(socketOpen);
+
+  const destroy = (): void => {
+    session.dispose();
+    tracker.destroy();
+    engine.destroy();
+    server.destroy();
+  };
+  return { engine, log, errors, socketOpen, destroy };
+}
+
+/** One local operation: a single edit, or a `transact` group (empty groups are no-ops). */
+const localOpArb = fc.oneof(
+  { arbitrary: editArb.map((e) => ({ k: 'one' as const, e })), weight: 3 },
+  { arbitrary: fc.array(editArb, { maxLength: 4 }).map((es) => ({ k: 'group' as const, es })), weight: 1 },
+);
+
+const isThenable = (v: unknown): boolean =>
+  (typeof v === 'object' || typeof v === 'function') && v !== null && typeof (v as { then?: unknown }).then === 'function';
+
+// Feature: kit-local-first-sync, Property 15: Local changes apply and notify synchronously before any send
+describe('Property 15: Local changes apply and notify synchronously before any send', () => {
+  it('in every Connection_State, every subscriber has the new values before the op returns, and any send comes after', () => {
+    // **Validates: Requirements 4.6, 5.2**
+    const runs = new Map<string, number>();
+    const count = (label: string) => runs.set(label, (runs.get(label) ?? 0) + 1);
+
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...CONNECTION_CASES),
+        fc.boolean(),
+        fc.array(editArb, { maxLength: 8 }),
+        fc.integer({ min: 1, max: 3 }),
+        fc.array(localOpArb, { minLength: 1, maxLength: 3 }),
+        (c, stepOneOnly, pre, subCount, ops) => {
+          const r = sessionReplica(c, stepOneOnly, pre);
+          const { engine, log } = r;
+          const ydoc = engine.ydoc;
+          try {
+            count(c);
+            if (c === 'connecting') count(`connecting:${stepOneOnly ? 'step-1' : 'nothing'}`);
+            if (subCount >= 2) count('subscribers:2-3');
+
+            // Return values of every `engine.write` the op makes (handle calls may go through it too).
+            const returns: unknown[] = [];
+            const realWrite = engine.write.bind(engine) as (...args: unknown[]) => unknown;
+            (engine as unknown as { write: (...args: unknown[]) => unknown }).write = (...args) => {
+              const v = realWrite(...args);
+              returns.push(v);
+              return v;
+            };
+            for (let sub = 0; sub < subCount; sub++) {
+              engine.subscribe((values) => void log.push({ kind: 'notify', sub, values }));
+            }
+            log.length = 0; // the handshake traffic above is not under test
+
+            for (const op of ops) {
+              // Nothing happened since the last op returned.
+              expect(log.length === 0 || log[log.length - 1]!.kind === 'return').toBe(true);
+              const mark = log.length;
+              const before = Y.encodeStateAsUpdate(ydoc);
+              const svBefore = Y.decodeStateVector(Y.encodeStateVector(ydoc));
+              const snapBefore = Y.snapshot(ydoc);
+              returns.length = 0;
+
+              const ret =
+                op.k === 'one'
+                  ? applyEdit(engine, op.e)
+                  : engine.transact(() => {
+                      for (const e of op.es) applyEdit(engine, e);
+                    });
+              const after = engine.values();
+              log.push({ kind: 'return' });
+
+              // Synchronous: nothing returned is a thenable.
+              for (const v of [ret, ...returns]) expect(isThenable(v)).toBe(false);
+              const edits = op.k === 'one' ? [op.e] : op.es;
+              if (op.k === 'group' && op.es.length >= 2) count('transact-group');
+              if (edits.some((e) => e.k === 'create' || e.k === 'rec')) count('record-op');
+
+              const events = log.slice(mark);
+              const returnAt = events.length - 1;
+              const notifyAt = events.flatMap((e, i) => (e.kind === 'notify' ? [i] : []));
+              const sendAt = events.flatMap((e, i) => (e.kind === 'send' ? [i] : []));
+              expect(events.filter((e) => e.kind === 'connect' || e.kind === 'close')).toEqual([]);
+              const changed = !Y.equalSnapshots(snapBefore, Y.snapshot(ydoc));
+
+              if (!changed) {
+                count('no-op');
+                expect(notifyAt).toEqual([]);
+                expect(sendAt).toEqual([]);
+                continue;
+              }
+              count('changed');
+              // Each subscriber: exactly one call, before the return, with the values after the op.
+              for (let sub = 0; sub < subCount; sub++) {
+                const mine = events.filter((e) => e.kind === 'notify' && e.sub === sub);
+                expect(mine.length).toBe(1);
+                expect(mine[0]!.kind === 'notify' && mine[0]!.values).toEqual(after);
+              }
+              expect(notifyAt.every((i) => i < returnAt)).toBe(true);
+              // Every send comes after every notify for this op.
+              const lastNotify = Math.max(...notifyAt);
+              expect(sendAt.every((i) => i > lastNotify)).toBe(true);
+
+              if (!r.socketOpen) {
+                expect(sendAt).toEqual([]);
+                count('changed-offline');
+                continue;
+              }
+              expect(sendAt.length).toBe(1);
+              count(sendAt[0]! < returnAt ? 'send-before-return' : 'send-after-return');
+              const sent = events[sendAt[0]!]!;
+              if (sent.kind !== 'send') throw new Error('unreachable');
+              const msg = decodeMessage(sent.bytes);
+              expect(msg.type === 'sync' && msg.sub).toBe(SYNC_UPDATE);
+              if (msg.type !== 'sync') continue;
+              // The sent update is exactly this change: it turns the doc before into the doc after,
+              // and carries no struct the doc before already held.
+              const copy = new Y.Doc();
+              Y.applyUpdate(copy, before);
+              Y.applyUpdate(copy, msg.payload);
+              expect(Y.equalSnapshots(Y.snapshot(copy), Y.snapshot(ydoc))).toBe(true);
+              copy.destroy();
+              for (const s of Y.decodeUpdate(msg.payload).structs) {
+                expect(s.id.clock).toBeGreaterThanOrEqual(svBefore.get(s.id.client) ?? 0);
+              }
+            }
+            expect(log[log.length - 1]!.kind).toBe('return');
+            expect(r.errors).toEqual([]);
+          } finally {
+            r.destroy();
+          }
+        },
+      ),
+      { seed: 0x2026_1061, numRuns: 200 },
+    );
+
+    // States, `connecting:*` and `subscribers:2-3` count runs; the rest count
+    // ops. Floors are about half the counts measured for this seed (shown
+    // after each floor). Every send was observed before the op's return
+    // (synchronously, from the Y.Doc `update` event); Req 5.2 only needs it
+    // after the notifies, so the return side is measured, not asserted.
+    const floors: Readonly<Record<string, number>> = {
+      'offline-unstarted': 24, // 48
+      'offline-backoff': 25, // 51
+      connecting: 26, // 52
+      'connecting:nothing': 10, // 20
+      'connecting:step-1': 16, // 32
+      online: 24, // 49
+      'subscribers:2-3': 68, // 136
+      'no-op': 61, // 122
+      'transact-group': 38, // 76
+      'record-op': 113, // 226
+      changed: 141, // 282
+      'changed-offline': 68, // 137
+      'send-before-return': 72, // 145
     };
     for (const [label, floor] of Object.entries(floors)) {
       expect(runs.get(label) ?? 0, label).toBeGreaterThanOrEqual(floor);

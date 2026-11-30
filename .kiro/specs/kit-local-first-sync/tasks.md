@@ -293,7 +293,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 5.10, 8.7, 8.9**
     - `src/sync/invalid-inbound.props.test.ts`; cover `applyUpdate`, `exportUpdates` and session-received sync messages
 
-  - [ ]* 12.9 Write property test for synchronous apply before send
+  - [x]* 12.9 Write property test for synchronous apply before send
     - **Property 15: Local changes apply and notify synchronously before any send**
     - **Validates: Requirements 4.6, 5.2**
     - `src/doc-engine.props.test.ts`, with a session wired to a recording fake transport, in every Connection_State
