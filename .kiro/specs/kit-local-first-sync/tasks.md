@@ -307,7 +307,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/sync/ws-transport.test.ts` with a fake `WebSocket`, fake timers and the real session: one socket per doc; `offline` within 1 s of close or error; retry delays come from the session's backoff; a browser `online` event connects within 5 s
     - _Requirements: 5.1, 5.5, 5.6_
 
-  - [ ] 12.12 Wire the sync client into `openDoc`
+  - [x] 12.12 Wire the sync client into `openDoc`
     - In `src/open-doc.ts`: create the session and transport only when `serverUrl` is set, and start the first connection only after `ready`; route session state, `lastSyncAt` and tracker counts to the SyncStatusHub; `closeDoc` closes the socket after the flush
     - _Requirements: 4.1, 5.1, 5.7, 5.8, 5.9, 6.5_
 

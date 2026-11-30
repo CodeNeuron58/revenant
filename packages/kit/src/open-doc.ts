@@ -1,5 +1,5 @@
-// openDoc and closeDoc without network sync (design: "Open sequence (render
-// from local first)" and the RevenantDoc API).
+// openDoc and closeDoc (design: "Open sequence (render from local first)",
+// the RevenantDoc API and "Sync client").
 //
 // Open sequence, all of steps 1-2 synchronous inside `openDoc`:
 // 1. `openDoc` returns a RevenantDoc at once. Values read as schema defaults
@@ -18,8 +18,29 @@
 //    local state vector, then the Unsent_Count is published.
 // 5. `ready` resolves and `onReady` fires exactly once, also when the load
 //    failed (defaults, editable in memory, `storageFailure` set).
-// 6. Network sync would start here; this task has none (`serverUrl` is kept
-//    for task 13, Connection_State stays `offline`).
+// 6. Only after `ready` has resolved, and only if the doc is not being
+//    closed, the SyncSession starts its first connection (Req 4.1, 5.1).
+//    The session and the WebSocket transport are built synchronously in
+//    `openDoc` when `serverUrl` is set; building them opens no socket.
+//    Without `serverUrl` neither exists, no WebSocket is ever constructed and
+//    Connection_State stays `offline` (Req 5.7). An invalid `serverUrl` (not
+//    a `ws:` / `wss:` URL) is a programmer error: `openDoc` throws a
+//    TypeError before anything is created. When no WebSocket constructor
+//    exists in the runtime, no session is built and the doc stays offline.
+//
+// Sync_Status wiring:
+// - `connection`: written by the session only.
+// - `unsentCount`: written from the tracker's `onChange` (the restored count
+//   is published before `ready`). Reaching `online` never changes it (Req 6.6).
+// - `lastSyncAt`: the session and the tracker's `lastSyncAt()` both go
+//   through `raiseLastSyncAt`, so neither can lower the other.
+// - Errors: `doc.onError` listens to the engine's events and to the
+//   session's `rejected-remote-update` events, kept in a listener set here.
+//
+// Close: wait for `ready`, flush, then dispose the session and the transport
+// (the socket closes without a reported close), then the rest of teardown.
+// A close requested before `ready` means the session never starts, so no
+// socket is ever opened.
 //
 // Origins and saving:
 // - Every doc-changing update is saved in order with `store.saveUpdate`,
@@ -66,6 +87,14 @@ import {
   type SyncStatusHub,
   type SyncStatusListener,
 } from './sync-status';
+import { createSyncSession, raiseLastSyncAt, type SyncSession } from './sync/sync-session';
+import {
+  createWsTransport,
+  roomUrl,
+  type NetworkEventTarget,
+  type WsConstructor,
+  type WsTransport,
+} from './sync/ws-transport';
 import { createUnsentTracker, type UnsentTracker } from './unsent-tracker';
 import { createUpdateChannel, type UpdateChannel } from './update-channel';
 
@@ -74,7 +103,7 @@ export const DEVICE_ID_KEY = 'revenant.deviceId';
 
 export interface OpenOptions {
   readonly roomId: string;
-  /** Sync server URL. Accepted and kept; network sync arrives in task 13. */
+  /** `ws:` / `wss:` Sync_Server URL. Omitted: no network sync, Connection_State stays `offline`. */
   readonly serverUrl?: string;
 }
 
@@ -125,12 +154,16 @@ export interface OpenDocInternals {
   readonly visibility?: VisibilitySource | null;
   /** Default: `localStorage` when present and accessible. `null` means none. */
   readonly deviceIdStorage?: DeviceIdStorage | null;
-  /** Timers for storage health and the default store. Default: the global timers. */
+  /** Timers for storage health, the default store, the session and the transport. Default: the global timers. */
   readonly timers?: StorageHealthTimers;
   /** Id source for the Device_Id and the engine. Default `crypto.randomUUID`. */
   readonly uuid?: () => string;
-  /** Clock for the engine and the tracker. Default `Date.now`. */
+  /** Clock for the engine, the tracker and the session. Default `Date.now`. */
   readonly now?: () => number;
+  /** WebSocket constructor for the transport. Default `globalThis.WebSocket`. */
+  readonly WebSocket?: WsConstructor;
+  /** Browser `online` / `offline` events. Default `window` when present. `null` means none. */
+  readonly networkEvents?: NetworkEventTarget | null;
 }
 
 /** Internal parts of an open doc, for the SyncSession (tasks 12-13) and tests. */
@@ -140,6 +173,8 @@ export interface DocInternals<S extends SchemaInput = SchemaInput> {
   readonly hub: SyncStatusHub;
   readonly tracker: UnsentTracker;
   readonly serverUrl: string | undefined;
+  /** The SyncSession, or `null` without `serverUrl` (or without a WebSocket constructor). */
+  readonly session: SyncSession | null;
   /** Applies a server update with origin SERVER (Update_Channel binding). */
   applyRemote(update: Uint8Array): void;
 }
@@ -231,6 +266,14 @@ export function openDocInternal<S extends SchemaInput>(
   if (serverUrl !== undefined && typeof serverUrl !== 'string') {
     throw new TypeError('openDoc: serverUrl must be a string');
   }
+  // Step 6 validation up front, so a bad URL throws before anything is created.
+  if (serverUrl !== undefined) {
+    try {
+      roomUrl(serverUrl, roomId);
+    } catch (err) {
+      throw new TypeError(`openDoc: ${messageOf(err, 'invalid serverUrl')}`);
+    }
+  }
 
   const uuid = internals.uuid ?? (() => crypto.randomUUID());
   const storage = internals.deviceIdStorage === undefined ? defaultDeviceIdStorage() : internals.deviceIdStorage;
@@ -270,8 +313,52 @@ export function openDocInternal<S extends SchemaInput>(
   const writeRows = (): void => guard(() => store.writePendingRows(roomId, tracker.toRows(roomId)));
 
   const publishCount = (): void => {
-    hub.update({ unsentCount: tracker.unsentCount(), lastSyncAt: tracker.lastSyncAt() });
+    hub.update({ unsentCount: tracker.unsentCount() });
+    raiseLastSyncAt(hub, tracker.lastSyncAt());
   };
+
+  // Error events from the session; `doc.onError` also listens to the engine.
+  const errorListeners = new Set<(e: KitErrorEvent) => void>();
+  const emitError = (event: KitErrorEvent): void => {
+    for (const cb of [...errorListeners]) {
+      try {
+        cb(event);
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
+    }
+  };
+
+  // Sync client (step 6). Built now, started only after `ready`.
+  const WsCtor = internals.WebSocket ?? (globalThis as { WebSocket?: WsConstructor }).WebSocket;
+  let transport: WsTransport | null = null;
+  let session: SyncSession | null = null;
+  if (serverUrl !== undefined && WsCtor !== undefined) {
+    const t = createWsTransport({
+      serverUrl,
+      roomId,
+      WebSocket: WsCtor,
+      ...(internals.timers === undefined ? {} : { timers: internals.timers }),
+      ...(internals.networkEvents === undefined ? {} : { events: internals.networkEvents }),
+    });
+    const s = createSyncSession({
+      channel: binding.channel,
+      applyRemote: (update: Uint8Array) => binding.applyRemote(update),
+      tracker,
+      hub,
+      emitError,
+      io: t.io,
+      ...(internals.timers === undefined ? {} : { timers: internals.timers }),
+      ...(internals.now === undefined ? {} : { now: internals.now }),
+    });
+    t.attach(s);
+    transport = t;
+    session = s;
+  }
+  /** Set synchronously by `close()`; a session never starts after it. */
+  let closeRequested = false;
 
   const offTracker = tracker.onChange(() => {
     publishCount();
@@ -389,6 +476,14 @@ export function openDocInternal<S extends SchemaInput>(
     fireReady();
   })();
 
+  // Step 6: the first connection, strictly after `ready` resolved (Req 4.1, 5.1).
+  if (session !== null) {
+    const s = session;
+    void ready.then(() => {
+      if (!closeRequested && !closed) s.start();
+    });
+  }
+
   const visibility = internals.visibility === undefined ? defaultVisibility() : internals.visibility;
   const onVisibility = (): void => {
     if (closed || visibility === null || visibility.visibilityState !== 'hidden') return;
@@ -398,6 +493,7 @@ export function openDocInternal<S extends SchemaInput>(
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
+    closeRequested = true;
     closing ??= (async () => {
       visibility?.removeEventListener('visibilitychange', onVisibility);
       // Wait for the load, so deferred pending rows are written before the flush.
@@ -410,10 +506,14 @@ export function openDocInternal<S extends SchemaInput>(
         flushError = err ?? new Error('Flushing local storage failed');
       }
       closed = true;
+      // After the flush: stop the session, then close the socket unreported.
+      session?.dispose();
+      transport?.dispose();
       if (flushError !== null) {
         hub.update({ storageFailure: { kind: 'save', message: messageOf(flushError, 'Flushing local storage failed') } });
       }
       health.dispose();
+      errorListeners.clear();
       offTracker();
       tracker.destroy();
       offLateLoad();
@@ -462,7 +562,16 @@ export function openDocInternal<S extends SchemaInput>(
     channel: binding.channel,
     syncStatus: () => hub.get(),
     onSyncStatus: (cb: SyncStatusListener) => hub.subscribe(cb),
-    onError: (cb: (e: KitErrorEvent) => void) => engine.onError(cb),
+    onError(cb: (e: KitErrorEvent) => void): () => void {
+      const offEngine = engine.onError(cb);
+      // Wrapped so registering the same function twice hears session events twice, as with the engine.
+      const entry = (e: KitErrorEvent): void => cb(e);
+      errorListeners.add(entry);
+      return () => {
+        offEngine();
+        errorListeners.delete(entry);
+      };
+    },
   });
 
   const docInternalsValue: DocInternals<S> = Object.freeze({
@@ -471,6 +580,7 @@ export function openDocInternal<S extends SchemaInput>(
     hub,
     tracker,
     serverUrl,
+    session,
     applyRemote: (update: Uint8Array) => binding.applyRemote(update),
   });
   entries.set(doc, { internals: docInternalsValue as unknown as DocInternals<SchemaInput>, close });
@@ -478,8 +588,9 @@ export function openDocInternal<S extends SchemaInput>(
 }
 
 /**
- * Flushes local storage, then releases the doc: listeners, tracker, storage
- * health, engine and store. Waits for the load first. Resolves after the
+ * Flushes local storage, then releases the doc: the sync session and its
+ * socket (closed after the flush), listeners, tracker, storage health, engine
+ * and store. Waits for the load first. Resolves after the
  * flush settles; it never rejects. A failed flush sets `storageFailure`
  * (kind `save`) in the final Sync_Status. Calling it again returns the same
  * promise.
