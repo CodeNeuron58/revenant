@@ -316,7 +316,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 4.1, 5.1, 5.7, 6.5, 6.6_
 
 - [ ] 13. Spirit Meter
-  - [ ] 13.1 Implement `describeStatus`
+  - [x] 13.1 Implement `describeStatus`
     - `src/spirit-meter/describe-status.ts`: pure `describeStatus(status, now)` returning `stateLabel` (`Online`, `Connecting`, `Offline`), `countText` (`999+ unsent` above 999), `lastSyncText`, `storageText | null`, `tone`
     - _Requirements: 7.3, 7.6_
 
