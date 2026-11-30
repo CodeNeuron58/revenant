@@ -299,12 +299,12 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/doc-engine.props.test.ts`, with a session wired to a recording fake transport, in every Connection_State
 
   - [x] 12.10 Implement the WebSocket transport
-    - `src/sync/ws-transport.ts`: one `WebSocket` per open doc at `${serverUrl}/${encodeURIComponent(roomId)}` with `binaryType = 'arraybuffer'`; 10 s open timeout; owns the `Backoff`; `offline` event closes the socket and sets `offline` at once; `online` event cancels the pending timer and connects at once
+    - `src/sync/ws-transport.ts`: one `WebSocket` per open doc at `${serverUrl}/${encodeURIComponent(roomId)}` with `binaryType = 'arraybuffer'`; an open that has not completed after 10 s times out; forwards socket open, message, close and error, and browser `online`/`offline`, to the session. The session owns the backoff and the connection state
     - Accept an injected `WebSocket` constructor, timers and event target for tests
     - _Requirements: 5.1, 5.5, 5.6_
 
   - [ ]* 12.11 Write transport unit tests
-    - `src/sync/ws-transport.test.ts` with a fake `WebSocket` and fake timers: one socket per doc; `offline` within 1 s of close or error; retry delays follow the backoff; an `online` event cancels backoff and connects within 5 s
+    - `src/sync/ws-transport.test.ts` with a fake `WebSocket`, fake timers and the real session: one socket per doc; `offline` within 1 s of close or error; retry delays come from the session's backoff; a browser `online` event connects within 5 s
     - _Requirements: 5.1, 5.5, 5.6_
 
   - [ ] 12.12 Wire the sync client into `openDoc`

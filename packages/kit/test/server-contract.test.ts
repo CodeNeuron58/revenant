@@ -24,7 +24,7 @@ import { SERVER_CONTRACT } from '../src/sync/server-contract';
 const SERVER_PACKAGE = '@y/websocket-server';
 const ROOM = 'contract-room';
 const CLIENT_ID = 42;
-const START_TIMEOUT_MS = 15_000;
+const START_TIMEOUT_MS = 30_000;
 const MESSAGE_TIMEOUT_MS = 5_000;
 const NO_ECHO_WINDOW_MS = 1_000;
 

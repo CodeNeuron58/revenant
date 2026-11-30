@@ -18,11 +18,13 @@ describe('createBackoff', () => {
 
   it('stays at 30 000 after 10 000 calls with no NaN or Infinity', () => {
     const b = createBackoff();
+    // One expect at the end: an expect per call makes 10 000 calls slow under load.
+    let firstBad: { readonly call: number; readonly delay: number } | undefined;
     for (let i = 0; i < 10_000; i++) {
       const d = b.next();
-      expect(Number.isFinite(d)).toBe(true);
-      expect(d).toBeLessThanOrEqual(BACKOFF_MAX_MS);
+      if (firstBad === undefined && (!Number.isFinite(d) || d > BACKOFF_MAX_MS)) firstBad = { call: i, delay: d };
     }
+    expect(firstBad).toBeUndefined();
     expect(b.next()).toBe(30_000);
   });
 
