@@ -283,7 +283,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Use the confirmation strategy in `SERVER_CONTRACT`
     - _Requirements: 5.2, 5.3, 5.4, 5.8, 5.10, 6.5, 6.9_
 
-  - [ ]* 12.7 Write property test for the handshake
+  - [x]* 12.7 Write property test for the handshake
     - **Property 16: The handshake converges and never echoes server updates**
     - **Validates: Requirements 5.3, 5.4, 6.5**
     - `src/sync/sync-session.props.test.ts`, fixed seed, against `test/sim-server.ts`
