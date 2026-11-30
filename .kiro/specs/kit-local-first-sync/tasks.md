@@ -288,7 +288,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 5.3, 5.4, 6.5**
     - `src/sync/sync-session.props.test.ts`, fixed seed, against `test/sim-server.ts`
 
-  - [ ]* 12.8 Write property test for invalid inbound bytes
+  - [x]* 12.8 Write property test for invalid inbound bytes
     - **Property 18: Invalid inbound bytes change nothing**
     - **Validates: Requirements 5.10, 8.7, 8.9**
     - `src/update-channel.props.test.ts`; cover `applyUpdate`, `exportUpdates` and session-received sync messages
