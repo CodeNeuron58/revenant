@@ -298,7 +298,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 4.6, 5.2**
     - `src/doc-engine.props.test.ts`, with a session wired to a recording fake transport, in every Connection_State
 
-  - [ ] 12.10 Implement the WebSocket transport
+  - [x] 12.10 Implement the WebSocket transport
     - `src/sync/ws-transport.ts`: one `WebSocket` per open doc at `${serverUrl}/${encodeURIComponent(roomId)}` with `binaryType = 'arraybuffer'`; 10 s open timeout; owns the `Backoff`; `offline` event closes the socket and sets `offline` at once; `online` event cancels the pending timer and connects at once
     - Accept an injected `WebSocket` constructor, timers and event target for tests
     - _Requirements: 5.1, 5.5, 5.6_
