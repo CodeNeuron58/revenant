@@ -70,7 +70,7 @@ export function describeStatus(
     countText: countText(status.unsentCount),
     lastSyncText: lastSyncText(status.lastSyncAt, now, Number.isFinite(offset) ? offset : 0),
     storageText: status.storageFailure === null ? null : STORAGE_TEXT,
-    // Losing local saves is the riskiest condition, so it always warns.
-    tone: status.storageFailure === null ? TONES[status.connection] : 'warn',
+    // Tone follows only the connection; a storage failure shows in its own line.
+    tone: TONES[status.connection],
   });
 }

@@ -67,12 +67,12 @@ describe('describeStatus', () => {
     }
   });
 
-  it('maps tone from the connection state, and a storage failure always warns', () => {
+  it('maps tone from the connection state only; a storage failure does not change it', () => {
     expect(describeStatus(status({ connection: 'online' }), T).tone).toBe('ok');
     expect(describeStatus(status({ connection: 'connecting' }), T).tone).toBe('waiting');
     expect(describeStatus(status({ connection: 'offline' }), T).tone).toBe('warn');
     const failure: StorageFailure = { kind: 'load', message: 'x' };
-    expect(describeStatus(status({ connection: 'online', storageFailure: failure }), T).tone).toBe('warn');
+    expect(describeStatus(status({ connection: 'online', storageFailure: failure }), T).tone).toBe('ok');
   });
 
   it('returns a frozen object', () => {
