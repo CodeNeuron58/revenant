@@ -303,7 +303,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Accept an injected `WebSocket` constructor, timers and event target for tests
     - _Requirements: 5.1, 5.5, 5.6_
 
-  - [ ]* 12.11 Write transport unit tests
+  - [x]* 12.11 Write transport unit tests
     - `src/sync/ws-transport.test.ts` with a fake `WebSocket`, fake timers and the real session: one socket per doc; `offline` within 1 s of close or error; retry delays come from the session's backoff; a browser `online` event connects within 5 s
     - _Requirements: 5.1, 5.5, 5.6_
 
