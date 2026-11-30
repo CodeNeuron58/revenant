@@ -253,7 +253,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
 - [x] 11. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 12. Hand-written sync client
+- [x] 12. Hand-written sync client
   - [x] 12.1 Implement the wire codec
     - `src/sync/wire.ts`: lib0-compatible `varUint` and `varUint8Array`; `encodeSyncMessage(sub, payload)` and `decodeMessage(bytes)` returning `sync`, `other` (awareness) or `invalid`
     - _Requirements: 5.11_
@@ -311,7 +311,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - In `src/open-doc.ts`: create the session and transport only when `serverUrl` is set, and start the first connection only after `ready`; route session state, `lastSyncAt` and tracker counts to the SyncStatusHub; `closeDoc` closes the socket after the flush
     - _Requirements: 4.1, 5.1, 5.7, 5.8, 5.9, 6.5_
 
-  - [ ]* 12.13 Write sync wiring unit tests
+  - [x]* 12.13 Write sync wiring unit tests
     - `src/open-doc-sync.test.ts` with a fake transport and the in-memory store: no `WebSocket` is constructed before ready; none at all without `serverUrl`; offline edits are counted and sent in step 2 after reconnect; Unsent_Count drops only on Confirmation, not on reaching `online`
     - _Requirements: 4.1, 5.1, 5.7, 6.5, 6.6_
 
