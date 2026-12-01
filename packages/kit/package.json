@@ -10,6 +10,11 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./chaos": {
+      "types": "./test/chaos.ts",
+      "import": "./test/chaos.ts",
+      "default": "./test/chaos.ts"
+    },
     "./spirit-meter.css": "./src/spirit-meter/spirit-meter.css"
   },
   "scripts": {

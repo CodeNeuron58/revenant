@@ -349,7 +349,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `test/prng.ts`: seeded `sfc32` with helpers for integers, picks and shuffles
     - _Requirements: 9.3_
 
-  - [ ] 16.2 Implement `runChaos`
+  - [x] 16.2 Implement `runChaos`
     - `packages/kit/test/chaos.ts`: `ChaosOptions` (seed, 2–8 replicas, 1–500 operations, optional policies) and `ChaosResult` (seed, passed, failures, fault counts, trace)
     - Each Replica is a real DocEngine with the in-memory Local_Store and a `SyncSession`, linked to `test/sim-server.ts` or a lossy peer hub; a simulated clock from the PRNG drives timestamps
     - Seed-driven partitions, reordering, duplicate delivery and reconnects; final phase heals, drains every queue and checks identical `values()` and `conflicts()`, counter oracle sum, max oracle maximum, claim winner and Conflict_Record against the oracle, and Unsent_Count 0 on SimServer-connected Replicas
