@@ -320,7 +320,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/spirit-meter/describe-status.ts`: pure `describeStatus(status, now)` returning `stateLabel` (`Online`, `Connecting`, `Offline`), `countText` (`999+ unsent` above 999), `lastSyncText`, `storageText | null`, `tone`
     - _Requirements: 7.3, 7.6_
 
-  - [ ]* 13.2 Write property test for meter text
+  - [x]* 13.2 Write property test for meter text
     - **Property 22: The Spirit Meter text is complete and bounded**
     - **Validates: Requirements 7.3, 7.6**
     - `src/spirit-meter/describe-status.props.test.ts`, fixed seed
