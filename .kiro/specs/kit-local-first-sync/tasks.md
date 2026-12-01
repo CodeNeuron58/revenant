@@ -345,7 +345,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 16. Chaos harness
-  - [ ] 16.1 Implement the seeded PRNG
+  - [x] 16.1 Implement the seeded PRNG
     - `test/prng.ts`: seeded `sfc32` with helpers for integers, picks and shuffles
     - _Requirements: 9.3_
 
