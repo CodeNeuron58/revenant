@@ -330,13 +330,13 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/spirit-meter/SpiritMeter.tsx` and `src/spirit-meter/spirit-meter.css`: inline `<div>` with no `tabindex` or interactive role; `aria-hidden` candle and ghost SVG; visible text for state, count and last sync; a visually hidden `aria-live="polite"` span holding only the state label; a storage-failure badge with its own text beside the state and count; `flicker` and `drift` animations only inside `@media (prefers-reduced-motion: no-preference)`; no spinner, modal or overlay
     - _Requirements: 7.3, 7.4, 7.5, 7.6, 7.7, 7.8_
 
-- [ ] 14. Public entry point
+- [x] 14. Public entry point
   - [x] 14.1 Write `src/index.ts` and the package exports
     - Export exactly the public API listed in the design (`defineDoc`, `f`, schema and handle types, `openDoc`, `closeDoc`, sync status types, `UpdateChannel`, error classes, `SpiritMeter`, `useSyncStatus`, `useDocValues`)
     - `package.json` `exports["."]` points at the entry point; remove the placeholder smoke test from task 1.2 if it is now redundant
     - _Requirements: 8.1_
 
-  - [ ] 14.2 Write the public types guard test
+  - [x] 14.2 Write the public types guard test
     - `test/public-types.test.ts`: emit declarations for the entry point with the TypeScript compiler API and fail if any reachable declaration mentions `yjs`, `y-indexeddb`, `y-websocket` or `Y.`; check the export list; `@ts-expect-error` lines for a wrong value type and for `set` on a `counter` field
     - This guard is the only enforcement of Req 8.2, so it is not optional
     - _Requirements: 1.5, 1.6, 8.1, 8.2_

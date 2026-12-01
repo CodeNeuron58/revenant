@@ -145,19 +145,19 @@ All files are under `packages/kit/`. Public exports come from `src/index.ts` onl
 // Schema declaration
 export { defineDoc, f } from './define-doc'
 export type {
-  DocDefinition, FieldSpec, PolicyName, FieldValues, RecordValues,
-  JsonValue, MaxValue, SetMember,
+  DocDefinition, FieldSpec, PolicyName, JsonValue, MaxValue, SetMember, SchemaInput,
 } from './define-doc'
+export type { FieldValues, RecordValues, FieldHandles, RecordHandle, CollectionHandle } from './doc-engine'
 
 // Opening documents
 export { openDoc, closeDoc } from './open-doc'
-export type { RevenantDoc, OpenOptions, FieldHandles, RecordHandle } from './open-doc'
+export type { RevenantDoc, OpenOptions } from './open-doc'
 
 // Policy-specific handle types
 export type {
   LwwHandle, CounterHandle, MaxHandle, SetHandle, TextHandle, LogHandle, ClaimHandle,
-  LogEntry, ClaimResult, Claimant, ConflictRecord,
-} from './policies'
+} from './doc-engine'
+export type { LogEntry, ClaimResult, Claimant, ConflictRecord } from './policies'
 
 // Sync status
 export type { SyncStatus, ConnectionState, StorageFailure, KitErrorEvent } from './sync-status'
@@ -165,6 +165,9 @@ export type { SyncStatus, ConnectionState, StorageFailure, KitErrorEvent } from 
 // Extension point
 export type { UpdateChannel } from './update-channel'
 export { InvalidUpdateError, InvalidStateSummaryError } from './errors'
+
+// Errors Apps catch with `instanceof`
+export { SchemaError, UnknownFieldError, PolicyOperationError, CounterRangeError } from './errors'
 
 // UI
 export { SpiritMeter } from './spirit-meter/SpiritMeter'

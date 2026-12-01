@@ -71,7 +71,9 @@ import {
   type CollectionHandle,
   type CollectionName,
   type EngineOptions,
+  type FieldHandles,
   type FieldValues,
+  type RootFieldSpecs,
 } from './doc-engine';
 import { IndexeddbLocalStore, type LateLoadListener } from './indexeddb-local-store';
 import type { LoadedRoom, LocalStore } from './local-store';
@@ -118,7 +120,8 @@ export interface RevenantDoc<S extends SchemaInput = SchemaInput> {
    * once on the next microtask. Returns an unsubscribe function.
    */
   onReady(cb: () => void): () => void;
-  readonly fields: DocEngine<S>['fields'];
+  /** Typed handles for the root fields. Typed directly, never through the engine class, so no Yjs type is reachable (Req 8.2). */
+  readonly fields: FieldHandles<RootFieldSpecs<S>>;
   collection<C extends CollectionName<S>>(name: C): CollectionHandle<S, C>;
   values(): FieldValues<S>;
   subscribe(cb: (values: FieldValues<S>) => void): () => void;

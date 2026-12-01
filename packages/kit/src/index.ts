@@ -4,16 +4,22 @@
 
 // Schema declaration
 export { defineDoc, f } from './define-doc';
-export type { DocDefinition, FieldSpec, PolicyName, JsonValue, MaxValue, SetMember } from './define-doc';
-// The design lists these under './define-doc' and './open-doc'; they live in './doc-engine'.
-export type { FieldValues, RecordValues, FieldHandles, RecordHandle } from './doc-engine';
+export type {
+  DocDefinition,
+  FieldSpec,
+  PolicyName,
+  JsonValue,
+  MaxValue,
+  SetMember,
+  SchemaInput,
+} from './define-doc';
+export type { FieldValues, RecordValues, FieldHandles, RecordHandle, CollectionHandle } from './doc-engine';
 
 // Opening documents
 export { openDoc, closeDoc } from './open-doc';
 export type { RevenantDoc, OpenOptions } from './open-doc';
 
-// Policy-specific handle types. The design lists the handles under
-// './policies'; they live in './doc-engine'.
+// Policy-specific handle types
 export type {
   LwwHandle,
   CounterHandle,
@@ -31,6 +37,9 @@ export type { SyncStatus, ConnectionState, StorageFailure, KitErrorEvent } from 
 // Extension point
 export type { UpdateChannel } from './update-channel';
 export { InvalidUpdateError, InvalidStateSummaryError } from './errors';
+
+// Errors Apps catch with `instanceof`
+export { SchemaError, UnknownFieldError, PolicyOperationError, CounterRangeError } from './errors';
 
 // UI
 export { SpiritMeter } from './spirit-meter/SpiritMeter';

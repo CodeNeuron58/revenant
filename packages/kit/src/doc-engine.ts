@@ -190,7 +190,8 @@ export type FieldHandles<F> = { readonly [K in keyof F & string]: HandleFor<F[K]
 /** The merged values of a fields object. */
 export type ValuesOf<F> = { readonly [K in keyof F & string]: ValueFor<F[K]> };
 
-type RootFieldSpecs<S> = S extends { readonly fields: infer F } ? F : Record<never, never>;
+/** The root field declarations of a schema. */
+export type RootFieldSpecs<S> = S extends { readonly fields: infer F } ? F : Record<never, never>;
 type CollectionSpecs<S> = S extends { readonly collections: infer C } ? C : Record<never, never>;
 type FieldsOf<X> = X extends { readonly fields: infer F } ? F : Record<never, never>;
 
