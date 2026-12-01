@@ -315,7 +315,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `src/open-doc-sync.test.ts` with a fake transport and the in-memory store: no `WebSocket` is constructed before ready; none at all without `serverUrl`; offline edits are counted and sent in step 2 after reconnect; Unsent_Count drops only on Confirmation, not on reaching `online`
     - _Requirements: 4.1, 5.1, 5.7, 6.5, 6.6_
 
-- [ ] 13. Spirit Meter
+- [x] 13. Spirit Meter
   - [x] 13.1 Implement `describeStatus`
     - `src/spirit-meter/describe-status.ts`: pure `describeStatus(status, now)` returning `stateLabel` (`Online`, `Connecting`, `Offline`), `countText` (`999+ unsent` above 999), `lastSyncText`, `storageText | null`, `tone`
     - _Requirements: 7.3, 7.6_
@@ -325,7 +325,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 7.3, 7.6**
     - `src/spirit-meter/describe-status.props.test.ts`, fixed seed
 
-  - [ ] 13.3 Implement the React hooks and the `SpiritMeter` component
+  - [x] 13.3 Implement the React hooks and the `SpiritMeter` component
     - `src/react-hooks.ts`: `useSyncStatus(doc)` and `useDocValues(doc)` with `useSyncExternalStore`
     - `src/spirit-meter/SpiritMeter.tsx` and `src/spirit-meter/spirit-meter.css`: inline `<div>` with no `tabindex` or interactive role; `aria-hidden` candle and ghost SVG; visible text for state, count and last sync; a visually hidden `aria-live="polite"` span holding only the state label; a storage-failure badge with its own text beside the state and count; `flicker` and `drift` animations only inside `@media (prefers-reduced-motion: no-preference)`; no spinner, modal or overlay
     - _Requirements: 7.3, 7.4, 7.5, 7.6, 7.7, 7.8_
