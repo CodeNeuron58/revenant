@@ -149,3 +149,110 @@ describe('runChaos per policy', () => {
     },
   );
 });
+
+// Property 25 (task 16.4; Req 9.2, 9.3): same options give the same run.
+//
+// Generator: any safe integer seed (negatives and 0 included; `validate()`
+// accepts every safe integer), 2-8 Replicas, operations weighted 4:1 between
+// 1-60 and 1-500 so most runs stay small, and `policies` either omitted (all
+// seven) or a random non-empty subset. Plus fixed examples at 8 Replicas x
+// 500 operations; fast-check counts them inside `numRuns`, so they are added.
+//
+// Isolation: `runChaos` is async (it awaits each doc open), so both runs with
+// the same options and the seed + 1 run start together under `Promise.all` and
+// interleave at those awaits. Equal results then also show no shared module
+// state between runs.
+//
+// Seed matters: for runs with at least SEED_SENSITIVE_MIN_OPS operations, the
+// seed + 1 run must differ in its trace on at least SEED_DIFF_FLOOR of them
+// (tiny runs could coincide, so it is not required on every run). Measured
+// with 102 cases (at a 9:1 weighting): 87 eligible, all 87 differed.
+const DET_SEED = 0x5eed_0019;
+/**
+ * 50, not 100: each case is three full runs, and 100 cases measured 79-85 s
+ * alone on an idle dev machine (142 s under load), against about 5 s for each
+ * per-policy property above. 50 cases measured 10.5 s.
+ */
+const DET_NUM_RUNS = 50;
+const DET_FULL_SCALE: readonly ChaosOptions[] = [
+  { seed: 20261031, replicas: 8, operations: 500 },
+  { seed: -987654321, replicas: 8, operations: 500, policies: ['counter', 'claim', 'text'] },
+];
+const DET_TOTAL_RUNS = DET_NUM_RUNS + DET_FULL_SCALE.length;
+const SEED_SENSITIVE_MIN_OPS = 5;
+/** Fraction of eligible runs whose seed + 1 trace must differ. */
+const SEED_DIFF_FLOOR = 0.9;
+
+type DetInput = {
+  seed: number;
+  replicas: number;
+  operations: number;
+  policies: PolicyName[] | undefined;
+};
+
+function toOptions(input: DetInput): ChaosOptions {
+  const { policies, ...rest } = input;
+  return policies === undefined ? rest : { ...rest, policies };
+}
+
+function firstTraceDiff(a: readonly string[], b: readonly string[]): string {
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i += 1) {
+    if (a[i] !== b[i]) return `line ${i}: ${JSON.stringify(a[i])} vs ${JSON.stringify(b[i])}`;
+  }
+  return 'none';
+}
+
+describe('runChaos determinism', () => {
+  // Feature: kit-local-first-sync, Property 25: The chaos harness is deterministic
+  // **Validates: Requirements 9.2, 9.3**
+  it('same options give equal traces, faults and results', { timeout: 180_000 }, async () => {
+    let runs = 0;
+    let eligible = 0;
+    let differed = 0;
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({
+          seed: fc.integer({ min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER - 1 }),
+          replicas: fc.integer({ min: 2, max: 8 }),
+          operations: fc.oneof(
+            { arbitrary: fc.integer({ min: 1, max: 60 }), weight: 4 },
+            { arbitrary: fc.integer({ min: 1, max: 500 }), weight: 1 },
+          ),
+          policies: fc.option(fc.subarray([...CHAOS_POLICIES], { minLength: 1 }), { nil: undefined }),
+        }),
+        async (input) => {
+          const opts = toOptions(input);
+          const [a, b, other] = await Promise.all([
+            runChaos(opts),
+            runChaos(opts),
+            runChaos({ ...opts, seed: opts.seed + 1 }),
+          ]);
+          runs += 1;
+          const where = `runChaos(${JSON.stringify(opts)}) first trace diff: ${firstTraceDiff(a.trace, b.trace)}`;
+          expect(a.seed, where).toBe(opts.seed);
+          expect(b.seed, where).toBe(opts.seed);
+          expect(a.trace, where).toEqual(b.trace);
+          expect(a.faults, where).toEqual(b.faults);
+          expect(a.failures, where).toEqual(b.failures);
+          expect(a.passed, where).toBe(b.passed);
+          expect(a, where).toEqual(b);
+          if (opts.operations >= SEED_SENSITIVE_MIN_OPS) {
+            eligible += 1;
+            if (firstTraceDiff(a.trace, other.trace) !== 'none') differed += 1;
+          }
+        },
+      ),
+      {
+        seed: DET_SEED,
+        numRuns: DET_TOTAL_RUNS,
+        examples: DET_FULL_SCALE.map((o): [DetInput] => [
+          { seed: o.seed, replicas: o.replicas, operations: o.operations, policies: o.policies ? [...o.policies] : undefined },
+        ]),
+      },
+    );
+    expect(runs).toBeGreaterThanOrEqual(DET_TOTAL_RUNS);
+    expect(eligible).toBeGreaterThan(0);
+    expect(differed).toBeGreaterThanOrEqual(Math.ceil(eligible * SEED_DIFF_FLOOR));
+  });
+});

@@ -361,7 +361,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Required by Req 9.4, 9.7 and 9.8, so not optional
     - _Requirements: 9.4, 9.5, 9.7, 9.8_
 
-  - [ ]* 16.4 Write property test for harness determinism
+  - [x]* 16.4 Write property test for harness determinism
     - **Property 25: The chaos harness is deterministic**
     - **Validates: Requirements 9.2, 9.3**
     - Same file as 16.3
