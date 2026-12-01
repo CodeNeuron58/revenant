@@ -341,7 +341,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - This guard is the only enforcement of Req 8.2, so it is not optional
     - _Requirements: 1.5, 1.6, 8.1, 8.2_
 
-- [ ] 15. Checkpoint - Ensure all tests pass
+- [x] 15. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 16. Chaos harness
