@@ -356,7 +356,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Add `exports["./chaos"]` to `packages/kit/package.json` so revenant-mcp and Night Watch import the same harness
     - _Requirements: 9.1, 9.2, 9.3_
 
-  - [ ] 16.3 Write the per-policy chaos property tests
+  - [x] 16.3 Write the per-policy chaos property tests
     - `test/chaos.props.test.ts`, fixed seed, `numRuns >= 100` per policy: run `runChaos` for each of the seven policies and assert `passed`, covering Properties 6, 7, 8, 12 and 19 under faults; failures print the seed and the shrunk counterexample
     - Required by Req 9.4, 9.7 and 9.8, so not optional
     - _Requirements: 9.4, 9.5, 9.7, 9.8_
