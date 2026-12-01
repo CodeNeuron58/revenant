@@ -331,7 +331,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 7.3, 7.4, 7.5, 7.6, 7.7, 7.8_
 
 - [ ] 14. Public entry point
-  - [ ] 14.1 Write `src/index.ts` and the package exports
+  - [x] 14.1 Write `src/index.ts` and the package exports
     - Export exactly the public API listed in the design (`defineDoc`, `f`, schema and handle types, `openDoc`, `closeDoc`, sync status types, `UpdateChannel`, error classes, `SpiritMeter`, `useSyncStatus`, `useDocValues`)
     - `package.json` `exports["."]` points at the entry point; remove the placeholder smoke test from task 1.2 if it is now redundant
     - _Requirements: 8.1_
