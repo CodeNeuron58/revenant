@@ -380,7 +380,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Each 17.x task runs `pnpm test:e2e` to verify the tests it adds. This is not the commit check; the commit check stays `pnpm typecheck && pnpm test --run`
     - _Requirements: 9.10_
 
-  - [ ] 17.2 Write the local-store Playwright tests
+  - [x] 17.2 Write the local-store Playwright tests
     - `e2e/local-store.spec.ts` with the network blocked where relevant: saved Replica loads before any `WebSocket` is constructed (4.1); ready within 2 s for a stored 5 MB Replica and for an empty room (4.2, 4.3); a change is in IndexedDB within 1 s (4.4); close and reopen gives equal values for seeded sequences (4.5); IndexedDB blocked on open gives ready with defaults within 2 s and a `load` storage failure (4.9); Device_Id reused across reloads and rooms (4.11); close and page hide flush pending writes (4.12)
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.9, 4.11, 4.12, 9.10_
 

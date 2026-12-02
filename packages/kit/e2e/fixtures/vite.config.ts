@@ -8,6 +8,8 @@ import { FIXTURE_PORT } from '../env';
 
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
-  server: { host: '127.0.0.1', port: FIXTURE_PORT, strictPort: true },
+  // No HMR: its client WebSocket would reload pages when a spec takes the
+  // network offline and back, and would add a socket the specs do not own.
+  server: { host: '127.0.0.1', port: FIXTURE_PORT, strictPort: true, hmr: false },
   clearScreen: false,
 });
