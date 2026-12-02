@@ -371,7 +371,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - Runs under `pnpm test --run`
     - _Requirements: 9.6_
 
-- [ ] 17. Playwright tests against real IndexedDB and the stock server
+- [x] 17. Playwright tests against real IndexedDB and the stock server
   - [x] 17.1 Set up Playwright for the kit
     - Exact-pinned devDependencies `@playwright/test` and `@axe-core/playwright` in `packages/kit`; install browsers with `PLAYWRIGHT_BROWSERS_PATH=0` so they live inside the repo's `node_modules`, never in a global cache
     - `packages/kit/playwright.config.ts` with two `webServer` entries: Vite serving `e2e/fixtures/` pages, and the pinned stock `@y/websocket-server` bin on a fixed test port
@@ -396,7 +396,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `e2e/stock-server.spec.ts` against the unmodified `@y/websocket-server`: two browser contexts; changes made offline sync on reconnect; Unsent_Count reaches 0 only after server Confirmations; a reload restores the count before the network starts; the server never receives back its own updates
     - _Requirements: 5.2, 5.3, 5.4, 5.11, 6.3, 6.5, 6.6, 6.9_
 
-  - [ ]* 17.6 Write the Spirit Meter Playwright and accessibility test
+  - [x]* 17.6 Write the Spirit Meter Playwright and accessibility test
     - `e2e/spirit-meter.spec.ts` on a fixture page: zero axe violations in each Connection_State; the live region announces state changes and not count changes; the meter never takes focus; the storage badge shows beside state and count; `emulateMedia({ reducedMotion: 'reduce' })` removes animation; edit controls stay enabled in every state
     - _Requirements: 7.4, 7.5, 7.6, 7.7, 7.8_
 
