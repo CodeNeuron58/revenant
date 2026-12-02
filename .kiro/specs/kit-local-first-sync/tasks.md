@@ -388,7 +388,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `e2e/storage-failure.spec.ts`: an init script makes IndexedDB writes reject for a while; assert `storageFailure` is set, the change stays in memory and in the Unsent_Count, and the failure clears after a successful retry
     - _Requirements: 4.10, 6.10, 9.10_
 
-  - [ ] 17.4 Write the offline queue Playwright test
+  - [x] 17.4 Write the offline queue Playwright test
     - `e2e/offline-queue.spec.ts`: 10,000 offline changes are accepted and persisted within 1 s of each batch; the Spirit Meter shows `999+`; a reload restores the Unsent_Count before any network activity
     - _Requirements: 6.1, 6.4, 7.3, 9.10_
 

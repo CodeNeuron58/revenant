@@ -5,6 +5,7 @@ import { closeDoc, openDoc } from '../../src/index';
 import { SYNC_SERVER_URL } from '../env';
 import { fixtureBoard } from './fixture-board.doc';
 import { allPolicies, applySeededEdits } from './seeded-edits';
+import { mountSpiritMeter } from './spirit-meter-mount';
 import { storeProbe } from './store-probe';
 import './revenant-window';
 
@@ -33,6 +34,7 @@ window.revenant = {
   allPolicies,
   applySeededEdits,
   probe: storeProbe,
+  mountSpiritMeter,
 };
 
 const out = document.getElementById('status');

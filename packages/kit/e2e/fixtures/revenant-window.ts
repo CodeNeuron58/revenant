@@ -2,6 +2,7 @@
 import type { closeDoc, DocDefinition, openDoc, RevenantDoc } from '../../src/index';
 import type { FixtureBoard } from './fixture-board.doc';
 import type { allPolicies, applySeededEdits } from './seeded-edits';
+import type { mountSpiritMeter } from './spirit-meter-mount';
 import type { StoreProbe } from './store-probe';
 
 type SchemaOf<D> = D extends DocDefinition<infer S> ? S : never;
@@ -35,6 +36,8 @@ export interface RevenantWindowApi {
   readonly applySeededEdits: typeof applySeededEdits;
   /** Reads IndexedDB directly, through its own connections. */
   readonly probe: StoreProbe;
+  /** Renders the kit's Spirit Meter markup for a doc into an element; returns an unmount function. */
+  readonly mountSpiritMeter: typeof mountSpiritMeter;
 }
 
 declare global {
