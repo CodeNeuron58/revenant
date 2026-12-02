@@ -14,6 +14,14 @@
 //   `storeState(persistence, true)`, which writes the mirror's merged state and
 //   deletes the older rows. The stored result is the union of what was stored
 //   and `state`, which equals `state` for an engine that loaded this room.
+// - y-indexeddb's update handler (`_storeUpdate`) runs inside the Yjs
+//   transaction cleanup and can throw synchronously (for example
+//   QuotaExceededError from `add`). An exception there escapes Yjs before it
+//   resets `doc._transactionCleanups`, and the doc never emits `update`
+//   again, so later per-update writes would silently stop. The store
+//   therefore swaps that handler for a wrapper that catches the throw; the
+//   apply that caused it then rejects with `save`, so storage health retries
+//   it (Req 4.10). The update itself is already in the mirror.
 // The mirror never makes a local edit, so its own Yjs client id never appears
 // in stored data. That keeps the reload rule in local-store.ts: whoever loads
 // the state applies it to a doc with a new client id. Cost: each open room's
@@ -25,7 +33,7 @@
 //   the initial sync is not observable at all, so it shows up as a timeout.
 // - Per-update writes are fire-and-forget, and `storeState` resolves before
 //   its own write lands. So `saveUpdate` cannot know when (or whether) its
-//   write landed. `flush` waits for an empty readonly transaction on the
+//   write landed; it only sees a write that throws synchronously. `flush` waits for an empty readonly transaction on the
 //   room's `updates` store: IndexedDB starts it only after every earlier
 //   readwrite transaction on that store has finished, so the writes have then
 //   completed or failed (Req 4.12), though which of the two is not reported.
@@ -54,6 +62,8 @@ export interface PersistenceLike {
   readonly whenSynced: Promise<unknown>;
   /** The room database; rejects when it fails to open. */
   readonly _db: Promise<IDBDatabase>;
+  /** The handler the persistence registered for the doc's `update` event; it writes one update. */
+  readonly _storeUpdate: (update: Uint8Array, origin: unknown) => void;
   destroy(): Promise<void>;
 }
 
@@ -89,6 +99,8 @@ interface Room {
   readonly persistence: PersistenceLike;
   /** Set when the room database fails to open; the next write reopens it. */
   openError: LocalStoreError | null;
+  /** What the last per-update write threw, caught by the write wrapper; read by `applyToMirror`. */
+  writeError: { readonly cause: unknown } | null;
 }
 
 interface Waiter {
@@ -361,7 +373,17 @@ export class IndexeddbLocalStore implements LocalStore {
       mirror.destroy();
       throw new LocalStoreError('unavailable', `Opening the database of room '${roomId}' failed`, { cause });
     }
-    const room: Room = { mirror, persistence, openError: null };
+    const room: Room = { mirror, persistence, openError: null, writeError: null };
+    // Keep a throwing write out of the Yjs transaction cleanup (see the top of this file).
+    const storeUpdate = persistence._storeUpdate;
+    mirror.off('update', storeUpdate);
+    mirror.on('update', (update: Uint8Array, origin: unknown) => {
+      try {
+        storeUpdate(update, origin);
+      } catch (cause) {
+        room.writeError ??= { cause };
+      }
+    });
     persistence._db.catch((cause: unknown) => {
       room.openError = new LocalStoreError('unavailable', `Opening the database of room '${roomId}' failed`, { cause });
     });
@@ -378,10 +400,17 @@ export class IndexeddbLocalStore implements LocalStore {
   }
 
   private applyToMirror(roomId: string, room: Room, update: Uint8Array): void {
+    room.writeError = null;
     try {
       Y.applyUpdate(room.mirror, update, this);
     } catch (cause) {
       throw new LocalStoreError('save', `Applying an update to room '${roomId}' failed`, { cause });
+    }
+    // Set by the write wrapper during the apply; TypeScript cannot see that.
+    const failed = room.writeError as Room['writeError'];
+    room.writeError = null;
+    if (failed !== null) {
+      throw new LocalStoreError('save', `Writing an update of room '${roomId}' failed`, { cause: failed.cause });
     }
   }
 

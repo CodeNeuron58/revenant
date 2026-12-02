@@ -28,8 +28,19 @@ function setup(options: FakeOptions = {}) {
     readonly _db: Promise<IDBDatabase>;
     /** Updates the mirror emitted with an origin other than this persistence (what y-indexeddb writes). */
     readonly written: Uint8Array[] = [];
+    /** How many coming writes throw synchronously, as IndexedDB `add` does on QuotaExceededError. */
+    throwingWrites = 0;
     destroyed = false;
     private resolveSynced!: () => void;
+    /** Registered on the doc's `update` event, like y-indexeddb's handler of the same name. */
+    readonly _storeUpdate = (update: Uint8Array, origin: unknown): void => {
+      if (origin === this) return;
+      if (this.throwingWrites > 0) {
+        this.throwingWrites--;
+        throw new DOMException('Injected write failure', 'QuotaExceededError');
+      }
+      this.written.push(update);
+    };
 
     constructor(
       readonly name: string,
@@ -37,9 +48,7 @@ function setup(options: FakeOptions = {}) {
     ) {
       this._db = options.openFails ? Promise.reject(new Error('open failed')) : Promise.resolve({} as IDBDatabase);
       this.whenSynced = new Promise((resolve) => (this.resolveSynced = () => resolve(this)));
-      doc.on('update', (update: Uint8Array, origin: unknown) => {
-        if (origin !== this) this.written.push(update);
-      });
+      doc.on('update', this._storeUpdate);
       instances.push(this);
       if (options.autoSync !== false && !options.openFails) queueMicrotask(() => this.sync());
     }
@@ -147,6 +156,35 @@ describe('IndexeddbLocalStore writes', () => {
     await store.load('camp-7');
     await store.saveUpdate('camp-7', savedUpdate());
     expect(instances[0]!.written).toHaveLength(1);
+  });
+
+  it('rejects with save when a write throws, and later updates are still written one by one', async () => {
+    // Regression: a synchronous throw from y-indexeddb's write used to escape
+    // the Yjs transaction cleanup and stop the mirror emitting `update`.
+    const { store, instances, storeStateCalls } = setup();
+    await store.load('camp-7');
+    const persistence = instances[0]!;
+    const source = new Y.Doc();
+    const changes: Uint8Array[] = [];
+    source.on('update', (u: Uint8Array) => changes.push(u));
+
+    persistence.throwingWrites = 1;
+    source.getMap('m').set('title', 'Water');
+    const err = await rejection(store.saveUpdate('camp-7', changes[0]!));
+    expect(err.kind).toBe('save');
+    expect(persistence.written).toHaveLength(0);
+
+    source.getMap('m').set('count', 2);
+    const started = Date.now();
+    await store.saveUpdate('camp-7', changes[1]!);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(persistence.written).toEqual([changes[1]]);
+    expect(storeStateCalls).toEqual([]);
+
+    // Nothing was lost: the mirror still holds the change whose write failed.
+    const fresh = new Y.Doc();
+    for (const u of (await store.load('camp-7')).updates) Y.applyUpdate(fresh, u);
+    expect(fresh.getMap('m').toJSON()).toEqual({ title: 'Water', count: 2 });
   });
 
   it('coalesces debounced row writes and resolves every caller', async () => {
