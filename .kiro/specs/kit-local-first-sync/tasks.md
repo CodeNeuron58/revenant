@@ -344,7 +344,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
 - [x] 15. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 16. Chaos harness
+- [x] 16. Chaos harness
   - [x] 16.1 Implement the seeded PRNG
     - `test/prng.ts`: seeded `sfc32` with helpers for integers, picks and shuffles
     - _Requirements: 9.3_
@@ -366,7 +366,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - **Validates: Requirements 9.2, 9.3**
     - Same file as 16.3
 
-  - [ ] 16.5 Create the regression test file
+  - [x] 16.5 Create the regression test file
     - `test/regressions.test.ts`: a table of `{ seed, replicas, operations, policies }` replayed through `runChaos`, each asserting `passed`; start with one baseline seed and add one row for every failing seed reported later
     - Runs under `pnpm test --run`
     - _Requirements: 9.6_
