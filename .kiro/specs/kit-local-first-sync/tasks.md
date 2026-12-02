@@ -392,7 +392,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `e2e/offline-queue.spec.ts`: 10,000 offline changes are accepted and persisted within 1 s of each batch; the Spirit Meter shows `999+`; a reload restores the Unsent_Count before any network activity
     - _Requirements: 6.1, 6.4, 7.3, 9.10_
 
-  - [ ] 17.5 Write the stock-server Playwright test
+  - [x] 17.5 Write the stock-server Playwright test
     - `e2e/stock-server.spec.ts` against the unmodified `@y/websocket-server`: two browser contexts; changes made offline sync on reconnect; Unsent_Count reaches 0 only after server Confirmations; a reload restores the count before the network starts; the server never receives back its own updates
     - _Requirements: 5.2, 5.3, 5.4, 5.11, 6.3, 6.5, 6.6, 6.9_
 
