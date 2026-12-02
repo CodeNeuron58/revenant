@@ -384,7 +384,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `e2e/local-store.spec.ts` with the network blocked where relevant: saved Replica loads before any `WebSocket` is constructed (4.1); ready within 2 s for a stored 5 MB Replica and for an empty room (4.2, 4.3); a change is in IndexedDB within 1 s (4.4); close and reopen gives equal values for seeded sequences (4.5); IndexedDB blocked on open gives ready with defaults within 2 s and a `load` storage failure (4.9); Device_Id reused across reloads and rooms (4.11); close and page hide flush pending writes (4.12)
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.9, 4.11, 4.12, 9.10_
 
-  - [ ] 17.3 Write the storage-failure Playwright test
+  - [x] 17.3 Write the storage-failure Playwright test
     - `e2e/storage-failure.spec.ts`: an init script makes IndexedDB writes reject for a while; assert `storageFailure` is set, the change stays in memory and in the Unsent_Count, and the failure clears after a successful retry
     - _Requirements: 4.10, 6.10, 9.10_
 
