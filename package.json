@@ -9,6 +9,7 @@
   "scripts": {
     "test": "vitest",
     "test:props": "vitest props.test",
+    "test:e2e": "pnpm --filter @revenant/kit test:e2e",
     "typecheck": "pnpm -r --if-present typecheck"
   },
   "devDependencies": {

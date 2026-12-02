@@ -372,7 +372,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - _Requirements: 9.6_
 
 - [ ] 17. Playwright tests against real IndexedDB and the stock server
-  - [ ] 17.1 Set up Playwright for the kit
+  - [x] 17.1 Set up Playwright for the kit
     - Exact-pinned devDependencies `@playwright/test` and `@axe-core/playwright` in `packages/kit`; install browsers with `PLAYWRIGHT_BROWSERS_PATH=0` so they live inside the repo's `node_modules`, never in a global cache
     - `packages/kit/playwright.config.ts` with two `webServer` entries: Vite serving `e2e/fixtures/` pages, and the pinned stock `@y/websocket-server` bin on a fixed test port
     - `e2e/fixtures/fixture-board.doc.ts` (defined with `defineDoc`) and a fixture page that exposes the opened doc on `window` for tests
