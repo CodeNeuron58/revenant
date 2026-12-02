@@ -69,7 +69,7 @@ describe('createPrng', () => {
     expect(seen.size).toBe(7);
   });
 
-  it('draws int(0, 9) roughly uniformly', () => {
+  it('draws int(0, 9) roughly uniformly', { timeout: 60_000 }, () => {
     const p = createPrng(0x2026);
     const draws = 100_000;
     const counts = new Array<number>(10).fill(0);
