@@ -153,8 +153,8 @@ describe('runChaos per policy', () => {
 // Property 25 (task 16.4; Req 9.2, 9.3): same options give the same run.
 //
 // Generator: any safe integer seed (negatives and 0 included; `validate()`
-// accepts every safe integer), 2-8 Replicas, operations weighted 4:1 between
-// 1-60 and 1-500 so most runs stay small, and `policies` either omitted (all
+// accepts every safe integer), 2-8 Replicas, operations weighted 9:1 between
+// 1-40 and 1-500 so most runs stay small, and `policies` either omitted (all
 // seven) or a random non-empty subset. Plus fixed examples at 8 Replicas x
 // 500 operations; fast-check counts them inside `numRuns`, so they are added.
 //
@@ -169,11 +169,11 @@ describe('runChaos per policy', () => {
 // with 102 cases (at a 9:1 weighting): 87 eligible, all 87 differed.
 const DET_SEED = 0x5eed_0019;
 /**
- * 50, not 100: each case is three full runs, and 100 cases measured 79-85 s
- * alone on an idle dev machine (142 s under load), against about 5 s for each
- * per-policy property above. 50 cases measured 10.5 s.
+ * 100 generated cases (Req 9.4), plus the full-scale examples below, which
+ * fast-check counts inside `numRuns`. Each case is three full runs, so the
+ * test has its own 300 s timeout.
  */
-const DET_NUM_RUNS = 50;
+const DET_NUM_RUNS = 100;
 const DET_FULL_SCALE: readonly ChaosOptions[] = [
   { seed: 20261031, replicas: 8, operations: 500 },
   { seed: -987654321, replicas: 8, operations: 500, policies: ['counter', 'claim', 'text'] },
@@ -206,7 +206,7 @@ function firstTraceDiff(a: readonly string[], b: readonly string[]): string {
 describe('runChaos determinism', () => {
   // Feature: kit-local-first-sync, Property 25: The chaos harness is deterministic
   // **Validates: Requirements 9.2, 9.3**
-  it('same options give equal traces, faults and results', { timeout: 180_000 }, async () => {
+  it('same options give equal traces, faults and results', { timeout: 300_000 }, async () => {
     let runs = 0;
     let eligible = 0;
     let differed = 0;
@@ -216,7 +216,7 @@ describe('runChaos determinism', () => {
           seed: fc.integer({ min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER - 1 }),
           replicas: fc.integer({ min: 2, max: 8 }),
           operations: fc.oneof(
-            { arbitrary: fc.integer({ min: 1, max: 60 }), weight: 4 },
+            { arbitrary: fc.integer({ min: 1, max: 40 }), weight: 9 },
             { arbitrary: fc.integer({ min: 1, max: 500 }), weight: 1 },
           ),
           policies: fc.option(fc.subarray([...CHAOS_POLICIES], { minLength: 1 }), { nil: undefined }),
