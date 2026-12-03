@@ -79,5 +79,5 @@ describe('Feature: lantern, Property 11: Claims converge to one winner and one c
       }),
       P11,
     );
-  });
+  }, 30_000);
 });

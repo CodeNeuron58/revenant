@@ -64,7 +64,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Property tests: **Property 14** (CSV formula-injection guard) and **Property 15** (CSV print/parse round-trip).
   - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8_
 
-- [ ] 8. Checkpoint: make sure all tests pass
+- [x] 8. Checkpoint: make sure all tests pass
   - Make sure `pnpm typecheck && pnpm test --run` passes, and ask the user if questions arise.
 
 - [ ] 9. Wire the single React screen with the Spirit Meter
