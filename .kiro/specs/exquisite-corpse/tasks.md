@@ -29,7 +29,7 @@ Rules for every task:
   - Write `src/import-surface.test.ts` with the same specifier regex as Lantern's test. It scans every source file under `apps/exquisite-corpse` except `node_modules/` and `dist/`, and fails on `yjs`, `y-indexeddb`, `y-websocket`, `y-protocols`, any `@y/*`, or any `@revenant/kit/*` subpath other than `/spirit-meter.css` (and `/chaos` in `*.test.ts`).
   - _Requirements: 1.5, 9.2_
 
-- [ ] 2. Define the Corpse_Schema, stroke guard and Part helpers
+- [x] 2. Define the Corpse_Schema, stroke guard and Part helpers
   - Write `src/corpse.doc.ts` with the `Point` and `StrokeValue` types, the bound constants, `isStrokeValue`, and `corpseDoc` with one `creatures` collection holding `title: f.lww('')` (commented as an intentional `lww`) plus `{part}Strokes: f.log(isStrokeValue)`, `{part}Done: f.max(false)` and `{part}Artist: f.claim()` for head, torso and legs.
   - Confirm with a compile-time check that `StrokeValue` (a type alias with a mutable `Point` tuple) is assignable to the kit's `JsonValue`. If it is not, widen the stored type in this app as design.md describes: export `StoredStroke = { points: number[][]; size: number }`, type the log guard as `v is StoredStroke`, and add `toStrokeValue` to narrow entries on read. Do not change `packages/kit`.
   - `isStrokeValue` accepts only a plain object: a non-array object whose `Object.getPrototypeOf` is `Object.prototype` or `null`. It rejects arrays, class instances, `Date`, `Map` and every other non-plain object, then applies the field limits. It reads only through `typeof`, `Array.isArray`, `Object.getPrototypeOf` and indexed access on values it has already checked, so it never throws.
