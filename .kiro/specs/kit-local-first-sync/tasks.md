@@ -400,7 +400,7 @@ Every task leaves `pnpm typecheck && pnpm test --run` passing at the repo root s
     - `e2e/spirit-meter.spec.ts` on a fixture page: zero axe violations in each Connection_State; the live region announces state changes and not count changes; the meter never takes focus; the storage badge shows beside state and count; `emulateMedia({ reducedMotion: 'reduce' })` removes animation; edit controls stay enabled in every state
     - _Requirements: 7.4, 7.5, 7.6, 7.7, 7.8_
 
-- [ ] 18. Final checkpoint - Ensure all tests pass
+- [x] 18. Final checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 ## Notes
