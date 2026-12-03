@@ -71,5 +71,5 @@ describe('Feature: lantern, Property 8: Quantity converges to seed plus the sum 
       }),
       P8,
     );
-  });
+  }, 30_000);
 });

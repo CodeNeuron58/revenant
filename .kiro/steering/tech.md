@@ -17,7 +17,7 @@ One TypeScript monorepo using pnpm workspaces. Exact versions are pinned in each
 | QR out | `qrcode` (numbered frames); `bc-ur` fountain codes only if scans drag |
 | QR in | `qr-scanner` |
 | Séance encoding | Base45 frames, browser `CompressionStream` |
-| Offline shell | vite-plugin-pwa |
+| Offline shell | `vite-plugin-pwa`, with its register-hook peer `workbox-window` 7.4.1 |
 | Drawing | perfect-freehand (Exquisite Corpse) |
 | Tests | Vitest (unit), fast-check (property), Playwright (two-browser offline, axe) |
 | MCP server | MCP TypeScript SDK over stdio, published to npm |

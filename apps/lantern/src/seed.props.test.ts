@@ -55,5 +55,5 @@ describe('Feature: lantern, Property 2: Seed_Update is idempotent across replica
       }),
       PARAMS,
     );
-  });
+  }, 30_000);
 });

@@ -86,7 +86,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Unit tests check the manifest fields and precache settings from the exported PWA options as a config smoke test. The notice's real-browser behaviour is checked in task 11.
   - _Requirements: 10.1, 10.2, 10.4_
 
-- [ ] 11. Add Playwright browser, offline-reload and axe checks
+- [x] 11. Add Playwright browser, offline-reload and axe checks
   - Add `apps/lantern/playwright.config.ts` and `apps/lantern/e2e/` specs that run against a `vite build` + `vite preview` of Lantern, following the kit's e2e pattern (`packages/kit/e2e/run.mjs`). Add a `test:e2e` script. Pin `@playwright/test` 1.65.2 and `@axe-core/playwright` 4.14.1, the kit's versions, installed inside the repo only.
   - Local-first spec: the first render comes from the device's local copy, and no WebSocket opens before the doc is `ready`.
   - Export spec: both export buttons trigger a CSV download and issue no network request.
