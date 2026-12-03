@@ -38,7 +38,7 @@ Rules for every task:
   - Write `src/corpse.doc.props.test.ts` for Property 1 (stroke guard accepts exactly the bounded plain-object strokes), with generators for null-prototype strokes and non-plain carriers, and `fc.anything()` to check it never throws.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 3.1, 3.2, 3.3, 3.6_
 
-- [ ] 3. Build the pure drawing helpers: pointer, stroke path and Neck_Strip
+- [x] 3. Build the pure drawing helpers: pointer, stroke path and Neck_Strip
   - Write `src/pointer.ts` with `RectLike`, `PointerSample`, `PointerEventLike`, `STROKE_SIZE = 8`, `sampleOf`, `toCanvasPoint`, `clampPoint` and `finishGesture`, following the rounding, default-pressure and null rules in design.md.
   - Before writing `src/stroke-path.ts`, read the installed type declarations in `node_modules/perfect-freehand` and confirm `getStroke` and its option names (`size`, `thinning`, `smoothing`, `streamline`, `simulatePressure`, `last`). Context7 is unavailable, so the installed types are the source of truth. Then write `FREEHAND_OPTIONS`, `outlineToPath` and `strokePath`.
   - Write `src/neck-strip.ts` with `NECK_TOP = 540`, `NECK_HEIGHT = 60`, `StripRun` and `extractNeckStrip`. It keeps band points only, splits them into maximal runs, translates y by −540, and never interpolates.
