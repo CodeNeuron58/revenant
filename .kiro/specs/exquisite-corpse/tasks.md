@@ -17,7 +17,7 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] 1. Scaffold the package, PWA shell and import-surface test
+- [x] 1. Scaffold the package, PWA shell and import-surface test
   - Create `apps/exquisite-corpse/package.json` (`@revenant/exquisite-corpse`, private, `type: module`, MIT) with the scripts `dev`, `build`, `test`, `test:props`, `test:e2e` (`node e2e/run.mjs`) and `typecheck` (`tsc --noEmit -p tsconfig.json && tsc --noEmit -p e2e/tsconfig.json`), as design.md lists them.
   - Copy these exact versions from `apps/lantern/package.json`: `react`, `react-dom`, `vite`, `vitest`, `fast-check`, `typescript`, `@types/react`, `@types/react-dom`, `@types/node`, `@vitejs/plugin-react`, `vite-plugin-pwa`, `workbox-window`, `@playwright/test` and `@axe-core/playwright`. Add `@revenant/kit: workspace:*`.
   - Install `perfect-freehand` with `corepack pnpm --filter @revenant/exquisite-corpse add perfect-freehand --save-exact`, and keep the exact version the install writes. It is already on the tech-stack list, so leave `tech.md` unchanged unless the user approves a change. Set `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` in the shell for every install, and never run `playwright install`.
