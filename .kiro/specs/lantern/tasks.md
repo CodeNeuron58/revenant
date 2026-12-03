@@ -41,7 +41,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Property 8 performs each `increment` exactly once on its origin device and never calls it a second time expecting the repeat to be ignored. "Duplicates" means delivering the same update bytes to a replica more than once, in generated orders; Yjs applies them once.
   - _Requirements: 3.1, 3.2, 3.3, 3.5, 3.6, 3.7, 3.9, 4.1, 4.3, 4.4, 4.5, 4.6, 5.2, 7.2_
 
-- [ ] 5. Build the volunteer-name and claim/conflict view-models
+- [x] 5. Build the volunteer-name and claim/conflict view-models
   - Create `src/volunteers.ts` with `resolveDisplayName(log, deviceId)`. It picks the latest `at` for that `by` with ties broken by the greatest id, and falls back to `"Volunteer " + deviceId.slice(0, 4)`.
   - Create `src/claims.ts` with `claimView`, which covers the unclaimed, claimed-by (name plus local time) and already-claimed states. Add `conflictCard`, which lists every claimant in record order with the winner marked and includes the "check with the winner before delivering" text.
   - Unit tests cover each claim state, including the `already-claimed` `ClaimResult` branch.
