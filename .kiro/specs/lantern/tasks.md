@@ -80,7 +80,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Checks that need a real browser (first render from the local copy, no socket before `ready`, downloads with no network request) are in task 11.
   - _Requirements: 2.1, 2.2, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.1, 4.2, 4.3, 5.1, 5.2, 5.6, 6.1, 6.2, 6.3, 6.4, 6.5, 6.8, 6.10, 7.1, 7.4, 8.1, 8.4, 9.1, 9.2, 9.3, 9.4, 11.1, 11.3_
 
-- [ ] 10. Add the PWA manifest, precache and "Reload to update" notice
+- [x] 10. Add the PWA manifest, precache and "Reload to update" notice
   - Configure `VitePWA` in `apps/lantern/vite.config.ts` with `registerType: 'prompt'`, a manifest (name "Lantern", short name, theme colour, `display: 'standalone'`, 192 and 512 px icons under `public/`) and Workbox precache of the App_Shell. Look up the current vite-plugin-pwa API in Context7.
   - Add `src/UpdateNotice.tsx`, which uses the plugin's register hook. It shows "Reload to update" when a new version is waiting and calls `updateServiceWorker(true)` only when the user activates it.
   - Unit tests check the manifest fields and precache settings from the exported PWA options as a config smoke test. The notice's real-browser behaviour is checked in task 11.

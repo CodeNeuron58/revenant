@@ -12,6 +12,7 @@ import { boardExport, downloadCsv, logExport } from './export-files';
 import type { NeedHandlers } from './NeedCard';
 import { Screen } from './Screen';
 import { boardRows } from './screen-model';
+import { UpdateNotice } from './UpdateNotice';
 import type { NeedField } from './validation';
 import { resolveDisplayName } from './volunteers';
 
@@ -75,6 +76,8 @@ export function App() {
   };
 
   return (
+    <>
+    <UpdateNotice />
     <Screen
       header={{
         displayName: resolve(doc.deviceId),
@@ -111,5 +114,6 @@ export function App() {
         onExportLog: () => downloadCsv(logExport(values.deliveries, values.needs, resolve, new Date())),
       }}
     />
+    </>
   );
 }
