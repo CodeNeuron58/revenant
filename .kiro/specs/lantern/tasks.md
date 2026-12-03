@@ -57,7 +57,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Property 13 performs each `append` exactly once on its origin device and never calls it a second time expecting the repeat to be ignored. "Duplicates" means delivering the same update bytes to a replica more than once, in generated orders; Yjs applies them once.
   - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6_
 
-- [ ] 7. Build the CSV printer and export builders
+- [x] 7. Build the CSV printer and export builders
   - Create `src/csv.ts` with `guardCell` (formula-injection prefix), `printCsv` (RFC 4180 quoting with CRLF row endings), `boardCsvRows` (header `title,unit,urgency,needed,claimed_by,claim_conflict`, rows in board order with met rows last, claimants joined by `; `), `logCsvRows` (header `time,need,quantity,unit,delivered_by`, ISO 8601 UTC time) and `exportFilename(kind, date)` (`lantern-camp-7-<board|deliveries>-<YYYYMMDD-HHmm>.csv` in local time).
   - Add a test-only RFC 4180 `CSV_Parser` in `src/csv-parser.test-util.ts`.
   - Unit tests cover the header rows, the `claim_conflict` cell, the ISO UTC time cell and the filename format.

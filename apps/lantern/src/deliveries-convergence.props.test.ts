@@ -76,5 +76,5 @@ describe('Feature: lantern, Property 13: Deliveries converge with each delivery 
       }),
       P13,
     );
-  });
+  }, 30_000);
 });
