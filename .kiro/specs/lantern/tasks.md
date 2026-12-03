@@ -33,7 +33,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Property tests: **Property 2** (Seed_Update idempotent across 1 to 5 devices and 1 to 4 applications each) and **Property 3** (Sync_Url resolution).
   - _Requirements: 2.3, 2.4, 2.5, 2.6, 2.7, 2.8_
 
-- [ ] 4. Build the board ordering, quantity, and validation modules
+- [x] 4. Build the board ordering, quantity, and validation modules
   - Create `src/board-order.ts` with `orderBoard`, which splits needs into active (`needed > 0`) and met sections, each sorted by urgency descending, then title by code unit, then id. Add `urgencyLabel` and `offeredUrgencies`.
   - Create `src/quantity.ts` with `quantityDisplay` ("over by N") and `stepEnabled` for the steps −5, −1, +1 and +5.
   - Create `src/validation.ts` with `validateNeed`, `validateName` and `validateDeliveryQuantity`. Each returns a result that carries the breached-limit message, and `validateName` and `validateDeliveryQuantity` reuse the guards from `camp.doc.ts`.
