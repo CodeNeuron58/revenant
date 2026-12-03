@@ -22,7 +22,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Property tests in `camp.doc.props.test.ts`: **Property 1** (entry-value validators accept exactly the valid shapes).
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5_
 
-- [ ] 3. Add the Seed_Update, Sync_Url resolution, and local-first document opening
+- [x] 3. Add the Seed_Update, Sync_Url resolution, and local-first document opening
   - Create `src/seed.ts`. It exports the committed `Seed_Update` bytes (for example a base64 constant decoded to a `Uint8Array`) and the committed list of its 15 record ids. The seed holds 15 needs with at least 2 at each urgency level 0 to 3. The bytes are produced one time with public kit APIs only, as design.md describes (open a fresh Camp_Doc, `create()` the 15 needs, export with `doc.channel.exportUpdates`), and the output is committed. No test runs that script, rebuilds the seed or compares bytes.
   - Create `src/sync-url.ts` with `resolveSyncUrl(raw)`. It returns `{ serverUrl?: string; warn: boolean }` and accepts only `ws:` / `wss:` URLs.
   - Create `src/camp-session.ts`. It reads `import.meta.env.VITE_SYNC_URL`, logs at most one `console.warn`, and calls `openDoc(campDoc, { roomId: 'camp-7', serverUrl? })` once. On `ready` it applies the seed through `doc.channel.applyUpdate` inside a try/catch that calls `console.error` on failure.
