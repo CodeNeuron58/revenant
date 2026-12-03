@@ -55,13 +55,14 @@ sequenceDiagram
   App->>App: render board from useDocValues (defaults, "Opening this device's copy…")
   Kit->>IDB: load saved state
   IDB-->>Kit: state (or empty)
-  Note over Kit: ready microtask starts the sync session (if Sync_Url valid), connecting is asynchronous
+  Note over Kit: ready resolves
   Kit-->>App: onReady fires
   App->>Kit: channel.applyUpdate(Seed_Update)
-  Note over App,Kit: The socket opens after this, and the seed syncs like any other local update
+  Note over Kit: kit starts the sync session (if Sync_Url valid)
+  Note over Kit: socket opens later, and the seed syncs like any other local update
 ```
 
-**Timing note.** The kit starts its sync session inside the `ready` microtask, before Lantern's `onReady` callback runs. Lantern does not wait for anything and the kit is not changed to delay this. Applying the Seed_Update in `onReady` is still early enough: starting the session only begins an asynchronous connect, so the socket opens later, and the seed update is then shared through the session like any other local update. The socket does not wait for the seed, and nothing depends on the seed reaching the server first, because applying it is idempotent on every replica.
+**Timing note.** An `onReady` callback registered before `ready` resolves runs before the kit starts the sync session, and the socket opens later still. Lantern registers its callback when it opens the doc and applies the Seed_Update in `onReady`; it does not change the kit. The seed update is then shared through the session like any other local update. Nothing depends on the seed reaching the server first, because applying it is idempotent on every replica.
 
 Lantern never creates a `WebSocket` or `fetch` of its own for document data; the only network actor is the kit, driven entirely by whether a valid `serverUrl` was passed (Req 2.9, 8.9, 9.x).
 
@@ -94,8 +95,8 @@ Declared with `defineDoc`/`f` and exported as the Camp_Doc definition. Every fie
 
 ```ts
 // needs collection
-title:   f.lww('', isTitle)        // string, 1..80 enforced at the form; lww on purpose (label)
-unit:    f.lww('', isUnit)         // string, 1..20
+title:   f.lww('')                 // string; lww on purpose (label)
+unit:    f.lww('')                 // string; lww on purpose (label)
 needed:  f.counter()               // changes only via increment
 urgency: f.max(0)                  // 0..3, only rises
 courier: f.claim()                 // "I'll deliver this"
@@ -104,6 +105,8 @@ courier: f.claim()                 // "I'll deliver this"
 deliveries: f.log(isDeliveryValue)   // { needId: string(1+), quantity: 1..100000 }
 volunteers: f.log(isVolunteerValue)  // { name: string, 1..40 after trim }
 ```
+
+The length limits on `title` (1–80 characters) and `unit` (1–20 characters) belong to the add-need form, enforced by `validateNeed` in `validation.ts`, not to the schema.
 
 `isDeliveryValue` and `isVolunteerValue` are the type-guards the schema requires (Req 1.4–1.5); they are the same predicates `validation.ts` reuses so the UI and the schema agree.
 
