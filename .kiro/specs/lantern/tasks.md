@@ -96,7 +96,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Keep the e2e specs out of the Vitest `projects` glob so `pnpm test --run` stays unit and property only.
   - _Requirements: 2.1, 2.2, 2.3, 2.9, 8.1, 8.9, 10.2, 10.3, 10.4, 11.2, 11.4_
 
-- [ ] 12. Final checkpoint: make sure all tests pass
+- [x] 12. Final checkpoint: make sure all tests pass
   - Make sure `pnpm typecheck && pnpm test --run` passes, and ask the user if questions arise.
 
 ## Notes
