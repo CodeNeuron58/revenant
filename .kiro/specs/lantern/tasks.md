@@ -15,7 +15,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Write `src/import-surface.test.ts`. It scans every file under `apps/lantern/src` and fails on any import of `yjs`, `y-indexeddb`, `y-websocket` or `@y/*`, or of any `@revenant/kit` subpath other than `/spirit-meter.css` (and `/chaos` in test files only).
   - _Requirements: 1.6, 11.1_
 
-- [ ] 2. Write the Camp_Schema and entry-value validators in `camp.doc.ts`
+- [x] 2. Write the Camp_Schema and entry-value validators in `camp.doc.ts`
   - Create `apps/lantern/src/camp.doc.ts` with `defineDoc` and `f`. The `needs` collection has `title` and `unit` (`f.lww('')`), `needed` (`f.counter()`), `urgency` (`f.max(0)`) and `courier` (`f.claim()`). The root fields are `deliveries` and `volunteers` (`f.log(guard)`).
   - Export the `isDeliveryValue` and `isVolunteerValue` type guards so `validation.ts` can reuse them.
   - Unit tests in `camp.doc.test.ts` check that each field carries the declared policy.
