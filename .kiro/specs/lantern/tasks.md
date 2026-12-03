@@ -49,7 +49,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
   - Property 11 performs each `claim` exactly once on its origin device and never calls it a second time expecting the repeat to be ignored. "Duplicates" means delivering the same update bytes to a replica more than once, in generated orders; Yjs applies them once.
   - _Requirements: 5.3, 5.4, 5.5, 6.1, 6.3, 6.4, 6.6, 6.7, 6.9_
 
-- [ ] 6. Build the delivery log view-model
+- [x] 6. Build the delivery log view-model
   - Create `src/deliveries.ts` with `orderDeliveries` (by `at` descending, then id descending) and `deliveryRow`. Each row has local time, need title or "Unknown need", quantity with unit, and the deliverer's Display_Name.
   - Add `recordDelivery(doc, needId, quantity)`. It validates the quantity, then in one `doc.transact` appends `{ needId, quantity }` to `deliveries` and calls `needed.increment(-quantity)`. It changes nothing when validation fails.
   - Unit tests cover the "Unknown need" row, the transact wiring, and rejection of an invalid quantity.
