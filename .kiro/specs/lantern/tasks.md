@@ -67,7 +67,7 @@ Build Lantern in `apps/lantern` as a Vite + React PWA on `@revenant/kit`. The pu
 - [x] 8. Checkpoint: make sure all tests pass
   - Make sure `pnpm typecheck && pnpm test --run` passes, and ask the user if questions arise.
 
-- [ ] 9. Wire the single React screen with the Spirit Meter
+- [x] 9. Wire the single React screen with the Spirit Meter
   - Build `App.tsx` as the only component that calls hooks (`useDocValues`, `useSyncStatus`). It passes plain props (view-models from tasks 4 to 7, status, and callbacks) to hook-free PascalCase view components (`Header`, `AddNeedForm`, `NeedCard`, `ConflictCard`, `MetSection`, `DeliveryLog`, `ExportButtons`).
   - Put the handle calls in plain functions that take the `RevenantDoc`: quantity step (`needed.increment(step)`), raise urgency (`urgency.raise`), claim (`courier.claim()`, branching on `ClaimResult`), add need (`collection('needs').create`), record delivery (`recordDelivery` from task 6) and save name (`volunteers.append`).
   - The header shows the device's Display_Name, a change-name control that appends to `volunteers`, and `<SpiritMeter doc={doc} />`. Import `@revenant/kit/spirit-meter.css`.
