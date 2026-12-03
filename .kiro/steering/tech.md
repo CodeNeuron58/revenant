@@ -10,6 +10,7 @@ One TypeScript monorepo using pnpm workspaces. Exact versions are pinned in each
 |---|---|
 | Language and build | TypeScript (strict), Vite, pnpm workspaces |
 | UI | React |
+| React build plugin | `@vitejs/plugin-react` |
 | CRDT | Yjs |
 | Local storage | y-indexeddb |
 | Online sync | Kit's own WebSocket client with a hand-written sync codec (no y-websocket client, no y-protocols); stock, unmodified `@y/websocket-server` |
