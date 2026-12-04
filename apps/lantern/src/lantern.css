@@ -1,0 +1,167 @@
+/* Lantern styles: dark, readable, one column, phone-friendly.
+   Targets only elements and classes the views already render.
+   The kit's Spirit Meter keeps its own styles (spirit-meter.css, imported in
+   App.tsx); nothing here targets .lantern-header__meter or .rv-* classes. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Req 1.1, 1.2, 2.3: near-black page, warm off-white text, long words wrap. */
+html,
+body {
+  margin: 0;
+  background: #121010;
+  color: #f2e8d5;
+  overflow-wrap: anywhere;
+}
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.5;
+}
+
+/* Req 2.1, 2.2, 2.3: header then main, one column, 24px between parts. */
+.lantern {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.lantern > main {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.lantern > *,
+.lantern > main > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Req 1.3: amber headings and urgency words. */
+h1,
+h2,
+h3 {
+  color: #ffb547;
+  line-height: 1.25;
+}
+
+.need-card__urgency {
+  color: #ffb547;
+}
+
+/* Lists of need cards: no bullets, space between cards. */
+.board__active,
+.met-section__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* Req 3.1: each need is a bordered card on the page background. */
+.need-card {
+  border: 2px solid #7a6a55;
+  border-radius: 8px;
+  padding: 1rem;
+  background: #121010;
+}
+
+/* Req 4.1, 2.3, 1.2: controls stay at least 44x44 and never overflow.
+   The inline TOUCH_TARGET style on each control is left in place. */
+button,
+input,
+select {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  font: inherit;
+  color: #f2e8d5;
+  background: #121010;
+  border: 1px solid #7a6a55;
+  border-radius: 4px;
+  padding: 0.5rem 0.75rem;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* Keep focus clearly visible on the dark page. */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #ffb547;
+  outline-offset: 2px;
+}
+
+/* Rows of controls wrap instead of overflowing a narrow screen (Req 2.3). */
+.lantern-header__name-form,
+.add-need__field,
+.need-card__delivery,
+.need-card__raise,
+.need-card__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Labels and error messages take their own line inside those rows. */
+.lantern-header__name-form > label,
+.lantern-header__name-form > .field-error,
+.add-need__field > label,
+.add-need__field > .field-error,
+.need-card__delivery > label,
+.need-card__delivery > .field-error,
+.need-card__raise > label {
+  flex: 1 1 100%;
+}
+
+.lantern-header__name-form > input,
+.add-need__field > input,
+.add-need__field > select,
+.need-card__delivery > input,
+.need-card__raise > select {
+  flex: 1 1 10rem;
+  width: 100%;
+}
+
+.add-need {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.field-error {
+  margin: 0;
+}
+
+.exports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.exports > h2 {
+  flex: 1 1 100%;
+}
+
+.update-notice {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid #7a6a55;
+}
