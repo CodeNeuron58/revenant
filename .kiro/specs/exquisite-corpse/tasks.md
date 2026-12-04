@@ -86,7 +86,7 @@ Rules for every task:
   - Run `corepack pnpm --filter @revenant/exquisite-corpse build` again and confirm it succeeds with the real `App`.
   - _Requirements: 2.5, 2.6, 2.7, 2.8, 4.5, 4.6, 5.1, 5.6, 7.4, 9.1, 9.3, 9.4_
 
-- [ ] 8. Add the Playwright tests and run the final checkpoint
+- [x] 8. Add the Playwright tests and run the final checkpoint
   - Fill in `e2e/env.ts` with `PREVIEW_HOST = '127.0.0.1'`, `PREVIEW_PORT = 41733`, `SYNC_SERVER_PORT = 41734`, `PREVIEW_URL` and `SYNC_URL`. Ports 41730 to 41732 belong to the kit and Lantern.
   - Write `e2e/run.mjs` as a copy of Lantern's launcher with its own message text. It requires `chromium-1255` in `playwright-core/.local-browsers`, sets `PLAYWRIGHT_BROWSERS_PATH` to that folder and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`, drops `--run`, and never downloads or runs `playwright install`.
   - Write `playwright.config.ts` with one worker, no retries, one Chromium project and two `webServer` entries. The first is the stock `y-websocket-server` bin. Anchor `createRequire` at `packages/kit/package.json`, get the manifest path with `.resolve('@y/websocket-server/package.json')`, read it with `readFileSync` and `JSON.parse`, and derive the bin path from its `bin` field relative to that manifest's folder. Never call `require('@y/…')` or import the package. Run it with `HOST=127.0.0.1` and `PORT=41734`, and `YPERSISTENCE` and `CALLBACK_URL` deleted from `process.env`. The second is `vite build && vite preview --host 127.0.0.1 --port 41733 --strictPort` with `VITE_SYNC_URL=ws://127.0.0.1:41734`. Confirm that Playwright merges `webServer.env` with `process.env`.
