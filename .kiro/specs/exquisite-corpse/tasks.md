@@ -46,7 +46,7 @@ Rules for every task:
   - Write `src/pointer.props.test.ts` for Property 2 (finished gestures are clamped, capped and guarded), `src/stroke-path.props.test.ts` for Property 6 (stroke paths are well formed) and `src/neck-strip.props.test.ts` for Property 7 (Neck_Strip holds exactly the translated band points).
   - _Requirements: 3.4, 3.5, 5.3, 6.3, 6.5, 6.6_
 
-- [ ] 4. Build Shown_Strokes and the screen model
+- [x] 4. Build Shown_Strokes and the screen model
   - Write `src/shown-strokes.ts` with `shownStrokes` and `hiddenClaimantStrokes` as design.md defines them. Entries by devices that never claimed are neither shown nor counted.
   - Write `src/creature-model.ts` with `isRevealed`, `artistOf`, `partStatus`, `deviceLabel`, `normalizeTitle`, `displayTitle`, `partView`, `playView` and `buildScreen`, plus the `PartView`, `ConflictCardView`, `CreatureSummary`, `PlayView` and `ScreenModel` types. Add `compareCreatures`. It enforces the status, control, visibility, conflict, list-order and selection rules in design.md. No field offers a way to lower a Done_Flag.
   - `canClaim` is `false` for any Part whose Done_Flag is `true`, so seed Parts (done, unclaimed) are never claimable, and Shown_Strokes with no Part_Artist stays every entry.

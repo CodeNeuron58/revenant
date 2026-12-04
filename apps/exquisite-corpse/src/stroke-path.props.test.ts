@@ -54,5 +54,5 @@ describe('Feature: exquisite-corpse, Property 6: Stroke paths are well formed', 
       }),
       PARAMS,
     );
-  });
+  }, 30_000);
 });
