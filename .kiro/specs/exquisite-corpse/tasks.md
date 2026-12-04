@@ -77,7 +77,7 @@ Rules for every task:
   - Write `src/sync-url.props.test.ts` for Property 3 (Sync_Url resolution) and `src/seed.props.test.ts` for Property 13 (the seed is idempotent). The seed property opens real docs, so pass `30_000` as the last numeric argument of `it()`, and make duplicates by repeating byte deliveries.
   - _Requirements: 2.1, 2.2, 2.3, 2.4, 4.3, 5.5, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6_
 
-- [ ] 7. Build the hook-free views and wire them into App
+- [x] 7. Build the hook-free views and wire them into App
   - Write `src/touch-target.ts` and the hook-free views `Screen.tsx`, `Gallery.tsx`, `CreatureList.tsx`, `PlayArea.tsx`, `PartCanvas.tsx`, `CreatureCanvas.tsx`, `StrokePaths.tsx` and `ConflictCard.tsx` with the props and output in design.md's views table. Every view's output depends only on its props.
   - Write `src/App.tsx` as the only hook caller. It uses `corpseSession()`, `useDocValues`, `ready` from `doc.onReady` in an effect, and state for `selectedId`, `titleDraft`, `notes` and the current gesture. It calls `buildScreen` and passes `<SpiritMeter doc={doc} />` as a prop. Pen down starts a gesture only when `canDraw`, move adds `toCanvasPoint(sample)`, up calls `finishGesture` then `appendStroke`, and cancel clears the gesture with no write. It maps `claimPart` outcomes to the notes in design.md, shows no unsent count of its own, and awaits nothing.
   - Replace the placeholder `src/main.tsx`: import `@revenant/kit/spirit-meter.css` and `./styles.css`, and render `<App />` with `createRoot`. Write `src/styles.css`.
