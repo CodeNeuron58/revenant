@@ -2,7 +2,7 @@
 // 6.1, 6.2, 6.4, 7.1, 7.3-7.6, 7.8, 8.5, 9.7). Pure functions from synthetic or
 // real FieldValues to plain view data. Nothing here offers a way to lower a Done_Flag.
 
-import type { Claimant, ConflictRecord, DocDefinition, FieldValues, RecordValues } from '@revenant/kit';
+import type { Claimant, ConflictRecord, DocDefinition, FieldValues, RecordValues, RevenantDoc } from '@revenant/kit';
 import type { CorpseDoc, StrokeValue } from './corpse.doc';
 import { extractNeckStrip, type StripRun } from './neck-strip';
 import { PART_FIELDS, PARTS, partAbove, type Part } from './parts';
@@ -10,6 +10,8 @@ import { hiddenClaimantStrokes, shownStrokes } from './shown-strokes';
 
 /** The schema behind `corpseDoc`. Later tasks re-export this so there is one definition. */
 export type CorpseSchema = CorpseDoc extends DocDefinition<infer S> ? S : never;
+/** An open Corpse document. Later tasks re-export this so there is one definition. */
+export type CorpseRevenantDoc = RevenantDoc<CorpseSchema>;
 export type CreatureValues = RecordValues<CorpseSchema, 'creatures'>;
 export type PartStatus = 'free' | 'claimed' | 'in-progress' | 'done';
 

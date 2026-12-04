@@ -57,7 +57,7 @@ Rules for every task:
   - Write `src/creature-model.props.test.ts` for Property 4 (title normalisation), Property 8 (status and controls follow the claim and done rules, including no claim on a done Part) and Property 9 (nothing is shown early, everything is shown at the Reveal, and both lists follow the `<` order).
   - _Requirements: 4.2, 4.3, 4.6, 5.1, 5.4, 5.5, 5.6, 5.8, 6.1, 6.2, 6.4, 7.1, 7.3, 7.4, 7.5, 7.6, 7.8, 8.5, 9.7_
 
-- [ ] 5. Write the edit functions and prove convergence
+- [x] 5. Write the edit functions and prove convergence
   - Write `src/actions.ts` with `startCreature`, `saveTitle`, `claimPart` (returning `ClaimOutcome`), `appendStroke` and `markDone`. Each one takes the doc first, makes at most one kit write, never awaits, wraps the kit call in `try/catch` with one `console.error`, and returns `false` or `{ kind: 'missing' }` for a record that is not on this replica. `appendStroke` checks `isStrokeValue` before calling `append`. No function lowers a Done_Flag.
   - Define `CorpseSchema` and `CorpseRevenantDoc` in this task if `actions.ts` needs them before task 6. Put them where task 6's `corpse-session.ts` can re-export them, so there is one definition.
   - Write `src/actions.test.ts` against a real Node doc opened with no `serverUrl`: `startCreature` makes a record with title `''`, `saveTitle` stores the normalised title, `claimPart` calls `claim` once and a second claim returns `already-claimed` with the winner, `appendStroke` appends once and writes nothing for an invalid stroke, `markDone` raises to `true`, `actions.ts` exports nothing that lowers a Done_Flag, and every function returns synchronously.
