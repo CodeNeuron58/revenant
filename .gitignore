@@ -154,3 +154,5 @@ vite.config.ts.timestamp-*
 dist/
 test-results/
 playwright-report/
+# Sync server persistence (local run)
+packages/sync-server/data/

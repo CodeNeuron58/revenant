@@ -1,0 +1,12 @@
+{
+  "name": "@revenant/sync-server",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "node src/start.mjs"
+  },
+  "dependencies": {
+    "@y/websocket-server": "0.1.1"
+  }
+}

@@ -162,6 +162,12 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(terser@5.51.4))
 
+  packages/sync-server:
+    dependencies:
+      '@y/websocket-server':
+        specifier: 0.1.1
+        version: 0.1.1(yjs@13.6.33)
+
 packages:
 
   '@apideck/better-ajv-errors@0.3.7':
