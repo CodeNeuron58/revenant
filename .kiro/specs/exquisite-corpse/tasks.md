@@ -67,7 +67,7 @@ Rules for every task:
   - These tests open several real documents per case, so pass `30_000` as the last numeric argument of `it()`. Vitest 4 rejects an options object in third position.
   - _Requirements: 2.6, 2.8, 4.1, 4.4, 4.5, 4.7, 5.2, 5.7, 7.2, 7.3, 7.7_
 
-- [ ] 6. Add the Sync_Url check, the session and the committed seed
+- [x] 6. Add the Sync_Url check, the session and the committed seed
   - Write `src/sync-url.ts` with `resolveSyncUrl` as a copy of Lantern's module, because apps never import from each other.
   - Write `src/corpse-session.ts` with `CORPSE_ROOM_ID = 'corpse-gallery'`, `CorpseSchema`, `CorpseRevenantDoc`, `CorpseSessionDeps`, `applySeed`, `openCorpseSession` and the page singleton `corpseSession`. `openCorpseSession` logs one `console.warn` for an invalid Sync_Url, calls `open` once, and registers `doc.onReady(() => applySeed(doc))` on the next line.
   - Write `scripts/build-seed.ts` exporting `buildSeed()`, using only public `@revenant/kit` APIs. It makes three titled Creatures with three to five procedurally drawn, guard-checked strokes per Part, rounded to one decimal. In each Creature, at least one head stroke and one torso stroke reach into the 540–600 band, and torso and legs strokes start near y = 0 at matching x. It raises all nine Done_Flags, makes no claims, exports `channel.exportUpdates()`, closes the doc and writes `src/seed.ts`.
