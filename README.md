@@ -21,7 +21,7 @@ No accounts, no login. Open either app, turn on airplane mode, keep editing, the
 | Lantern | https://revenant-lantern.onrender.com |
 | Exquisite Corpse | https://revenant-corpse.onrender.com |
 | Sync server health | https://revenant-sync.onrender.com/health (returns `okay`) |
-| Demo video | _add link_ |
+| Demo video | https://youtu.be/v604csSwrR0 |
 
 To see a merge, open Lantern on two devices (or two browser profiles), go offline on both, change the same need on each, then reconnect.
 
